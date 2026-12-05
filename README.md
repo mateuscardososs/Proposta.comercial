@@ -15,6 +15,14 @@ Acesse `http://localhost:8013/web/crm` com o mesmo login do sistema comercial. O
 
 O CRM não envia mensagens nem inclui contatos em campanhas. A implantação mantém `BACKGROUND_JOBS_ENABLED=false`, pausando os jobs preexistentes de e-mail/financeiro e o backfill de rascunhos. A reativação dessas rotinas deve ser uma decisão separada. Os arquivos privados do CRM ficam em `CRM_DATA_DIR`, fora de `output`, e não entram no Git.
 
+### Leitura confortável e revisão guiada
+
+O visual usa texto principal de 18 px, botões e campos maiores, cores com contraste forte e menu com nomes visíveis. No celular, **Menu** abre a navegação; **Fechar menu** ou `Esc` fecha e devolve o foco ao botão. Tabelas largas podem ser percorridas pelo teclado dentro da própria área de rolagem.
+
+Em **Revisar contatos**, confira uma empresa por vez, escolha a situação e clique em **Salvar e revisar a próxima**. A mensagem **Classificação salva** confirma a gravação; a próxima empresa começa sem classificação escolhida. O contador mostra quantas empresas ainda aguardam revisão. **Próxima** permite consultar outro registro pendente sem salvar. Para corrigir um registro revisado, abra sua ficha. Se outra pessoa já o classificou, uma mensagem preserva essa decisão e oferece acesso à correção.
+
+A apresentação foi verificada no navegador em telas de computador, celular de 390 px e zoom real de 200%, com dados fictícios. Os critérios e o escopo estão no [design aprovado](docs/superpowers/specs/2026-12-05-visual-acessivel-design.md).
+
 Para subir localmente, use o Compose existente, com os segredos privados e `.env.postgres.local` já configurados:
 
 ```bash
