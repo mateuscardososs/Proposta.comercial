@@ -17,3 +17,5 @@ output/
 *.docx
 !doc_templates/relatorio_tecnico_template.docx
 .models/
+crm_data/
+.worktrees/

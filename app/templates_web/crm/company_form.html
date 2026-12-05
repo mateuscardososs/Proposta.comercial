@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% from "crm/_macros.html" import input, textarea %}
+{% block content %}
+<link rel="stylesheet" href="/assets/crm.css">
+<section class="page-header">
+  <div>
+    <h1 class="page-title">{{ title }}</h1>
+    {% if company %}<p class="page-subtitle">{{ company.name }}</p>{% endif %}
+  </div>
+</section>
+
+<section class="card">
+  {% if error %}<p class="alert error" role="alert">{{ error }}</p>{% endif %}
+  {% if target_client %}
+  <p class="alert info">Vincular este registro ao cliente <a href="/web/clients/{{ target_client.id }}">{{ target_client.razao_social }}</a>.</p>
+  <p><a href="/web/crm/companies?q={{ (target_client.cnpj or target_client.razao_social)|urlencode }}">Buscar empresas já cadastradas</a></p>
+  {% endif %}
+  <form method="post" action="{{ request.url.path }}">
+    <div class="form-grid-3">
+      {{ input(values, "name", "Razão social ou nome", required=true) }}
+      {{ input(values, "trade_name", "Nome fantasia") }}
+      {{ input(values, "cnpj", "CNPJ") }}
+      {{ input(values, "segment", "Segmento") }}
+      {{ input(values, "city", "Cidade") }}
+      {{ input(values, "state", "UF") }}
+      {{ input(values, "source", "Origem") }}
+      {% if target_client %}
+        {{ input(values, "contact_phone", "Telefone do contato", type="tel") }}
+      {% endif %}
+    </div>
+    {{ textarea(values, "notes", "Observações") }}
+    <div class="form-grid-3 mt-12">
+      {{ input(values, "last_contact", "Último contato", type="date") }}
+      {{ input(values, "next_action", "Próxima ação") }}
+      {{ input(values, "follow_up_date", "Prazo de acompanhamento", type="date") }}
+    </div>
+    {% if target_client %}
+    <input type="hidden" name="client_id" value="{{ target_client.id }}">
+    <label class="crm-checkbox"><input type="checkbox" name="confirmed" value="yes" required> Confirmo a criação da empresa e o vínculo com este cliente.</label>
+    {% endif %}
+    <div class="actions mt-12">
+      <button class="btn btn-primary" type="submit">{{ "Salvar empresa" if company else "Cadastrar empresa" }}</button>
+      <a class="btn btn-secondary" href="{{ '/web/crm/companies/' ~ company.id if company else '/web/crm/companies' }}">Cancelar</a>
+    </div>
+  </form>
+</section>
+{% endblock %}

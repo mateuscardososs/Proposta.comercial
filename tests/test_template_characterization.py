@@ -1,4 +1,4 @@
-"""Fixed whole-HTML baselines captured before extracting Jinja includes."""
+"""Fixed whole-HTML baselines, updated only for the approved CRM navigation."""
 from hashlib import sha256
 from types import SimpleNamespace
 
@@ -56,10 +56,10 @@ def render_case(case):
 
 
 @pytest.mark.parametrize(("case", "expected"), [
-    ("shell_anonymous", "d2cd6f42ba4b32ad43493b622263f5d4d89e766998a45bfa600836babef499a6"),
-    ("shell_authenticated", "35fbc0c8ab9119db0284870c7123fd5564211a4b0ace0704a6525cd9902ecc44"),
-    ("proposal_new", "92c479fa599b863d7c46281241abb02a1c8cd542bd87fd04ce204892c15330e3"),
-    ("proposal_revision", "aefa614fa391d9b57f8f90ef50ee4336ea0a699e4ca45172baced1e230363f74"),
+    ("shell_anonymous", "ebbb6ee2356d5762093d553174335d96638f01c470d6d5ed789427b3708a38d8"),
+    ("shell_authenticated", "d23b1bf86e09854fcbe9f0d6bc9a8a589662930cf2ccee5279f756b6da191465"),
+    ("proposal_new", "611bdba23d7e4e947872e8afb206ceff337c12a35c72f9a38e040d90ede9b220"),
+    ("proposal_revision", "f39b07a564b5fb46922f710937c0cf393b392ca1ed7fdcf195ddfd688063b41c"),
 ])
 def test_integral_html_matches_pre_extraction_baseline(case, expected):
     assert sha256(render_case(case).encode("utf-8")).hexdigest() == expected

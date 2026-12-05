@@ -1,0 +1,50 @@
+{% extends "base.html" %}
+
+{% block content %}
+<section class="card" aria-labelledby="import-title">
+  <div class="card-head">
+    <div>
+      <h1 class="card-title" id="import-title">Importar planilha</h1>
+      <p class="card-subtitle">O arquivo .xlsx deve conter as abas “Empresas e e-mails” e “Sem e-mail confirmado”.</p>
+    </div>
+    <div class="actions">
+      <a class="btn btn-ghost" href="{{ review }}">Fila de revisão</a>
+    </div>
+  </div>
+  {% if error %}<p class="alert error" role="alert">{{ error }}</p>{% endif %}
+  <form class="form-stack" method="post" action="{{ base }}" enctype="multipart/form-data">
+    <div class="field">
+      <label for="crm-workbook">Planilha Excel (até 15 MB)</label>
+      <input id="crm-workbook" type="file" name="file" accept=".xlsx" required>
+    </div>
+    <div class="actions">
+      <button class="btn btn-primary" type="submit">Enviar e conferir colunas</button>
+    </div>
+  </form>
+</section>
+
+{% if imports is not none %}
+<section class="card" aria-labelledby="import-history">
+  <div class="card-head"><h2 class="card-title" id="import-history">Histórico de importações</h2></div>
+  {% if imports %}
+  <div class="table-wrap" tabindex="0" aria-label="Histórico de importações">
+    <table>
+      <thead><tr><th scope="col">Arquivo</th><th scope="col">Importado em</th><th scope="col">Empresas</th><th scope="col">Original</th></tr></thead>
+      <tbody>
+      {% for batch in imports %}
+        <tr>
+          <td>{{ batch.filename }}</td>
+          <td><time datetime="{{ batch.created_at }}">{{ batch.created_at }}</time></td>
+          <td>{{ batch.row_count }}</td>
+          <td><a href="/web/crm/originals/{{ batch.id }}" aria-label="Baixar {{ batch.filename }}">Baixar Excel</a></td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p>Nenhuma planilha importada.</p>
+  {% endif %}
+</section>
+{% endif %}
+{% endblock %}

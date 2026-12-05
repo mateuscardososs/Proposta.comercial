@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+{% from "crm/_macros.html" import classify_form, contact_warnings, pagination %}
+{% block content %}
+<link rel="stylesheet" href="/assets/crm.css">
+<section class="page-header">
+  <div>
+    <h1 class="page-title">Revisão de empresas</h1>
+    <p class="page-subtitle">Confira as informações de origem e confirme o relacionamento de cada empresa.</p>
+  </div>
+  <div class="actions">
+    <a class="btn btn-secondary" href="/web/crm">Painel</a>
+    <a class="btn btn-secondary" href="/web/crm/companies">Ver empresas</a>
+  </div>
+</section>
+
+{% if companies %}<p class="muted">{{ total }} {{ 'empresa a revisar' if total == 1 else 'empresas a revisar' }}</p>{% endif %}
+{% for company in companies %}
+<section class="card crm-review-card">
+  <div class="card-head">
+    <div>
+      <h2 class="card-title"><a href="/web/crm/companies/{{ company.id }}">{{ company.name }}</a></h2>
+      {% if company.cnpj or company.city or company.state or company.source %}
+      <p class="card-subtitle">{{ [company.cnpj, company.city, company.state, company.source]|select|join(" · ") }}</p>
+      {% endif %}
+    </div>
+    <a class="btn btn-secondary" href="/web/crm/companies/{{ company.id }}">Abrir ficha</a>
+  </div>
+  {% if company.notes %}<p class="crm-preserve">{{ company.notes }}</p>{% endif %}
+  {% for item in contacts.get(company.id, []) %}
+    <div class="crm-item">
+      <strong>{{ item.data.name or item.data.role or "Contato sem nome" }}</strong>
+      {% if item.data.email %}<span> · {{ item.data.email }}</span>{% endif %}
+      {% if item.data.phone or item.data.whatsapp %}<span> · {{ item.data.phone or item.data.whatsapp }}</span>{% endif %}
+      <span class="badge">{{ item.data.validation }}</span>
+      {{ contact_warnings(item) }}
+    </div>
+  {% else %}
+  <p class="muted">Nenhum contato cadastrado para esta empresa.</p>
+  {% endfor %}
+  {{ classify_form(company, statuses, review=true) }}
+</section>
+{% else %}
+<section class="card"><p class="empty-state compact">Nenhuma empresa na fila de revisão.</p></section>
+{% endfor %}
+{{ pagination(request, page, pages) }}
+{% endblock %}

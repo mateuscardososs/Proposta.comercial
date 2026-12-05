@@ -1,0 +1,47 @@
+.crm-preserve {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.crm-data {
+  display: grid;
+  gap: 12px 24px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
+  margin: 0;
+}
+
+.crm-data dt {
+  color: var(--text-soft);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.crm-data dd {
+  margin: 2px 0 0;
+  overflow-wrap: anywhere;
+}
+
+.crm-warnings {
+  color: var(--text-soft);
+  font-size: 13px;
+  margin: 6px 0 0;
+  padding-left: 20px;
+}
+
+.crm-item {
+  overflow-wrap: anywhere;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.crm-checkbox {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 12px 0;
+}
+
+.crm-checkbox input[type="checkbox"] {
+  width: auto;
+  margin: 0;
+}

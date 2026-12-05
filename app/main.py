@@ -9,6 +9,9 @@ from fastapi.templating import Jinja2Templates
 
 from app.assistant.email.worker import email_sync_loop
 from app.config import get_settings
+from app.crm import models as _crm_models  # Register additive CRM tables in Base metadata.
+from app.crm.import_routes import router as crm_import_router
+from app.crm.routes import router as crm_router
 from app.db import Base, SessionLocal, engine, ensure_schema_compatibility
 from app.routers import (
     agenda,
@@ -71,14 +74,15 @@ async def on_startup() -> None:
         assert_auth_ready(SessionLocal)
     Base.metadata.create_all(bind=engine)
     ensure_schema_compatibility()
-    with SessionLocal() as db:
-        backfill_existing_email_drafts(db)
+    if settings.background_jobs_enabled:
+        with SessionLocal() as db:
+            backfill_existing_email_drafts(db)
     ensure_directory(settings.output_dir)
     ensure_directory(settings.template_doc_path.parent)
     ensure_directory(settings.technical_report_template_path.parent)
-    if _finance_archive_task is None:
+    if settings.background_jobs_enabled and _finance_archive_task is None:
         _finance_archive_task = asyncio.create_task(finance_archive_loop())
-    if settings.email_sync_enabled and _email_sync_task is None:
+    if settings.background_jobs_enabled and settings.email_sync_enabled and _email_sync_task is None:
         _email_sync_task = asyncio.create_task(email_sync_loop(settings, assistant.get_email_reader))
 
 
@@ -123,3 +127,5 @@ app.include_router(email_review.router)
 app.include_router(assistant.router)
 app.include_router(promotions.router)
 app.include_router(whatsapp_webhook.router)
+app.include_router(crm_import_router)
+app.include_router(crm_router)

@@ -1,0 +1,87 @@
+{% extends "base.html" %}
+{% from "crm/_macros.html" import date_br, pagination %}
+{% block content %}
+<section class="page-header">
+  <div><h1 class="page-title">Empresas de prospecção</h1></div>
+  <div class="actions">
+    <a class="btn btn-secondary" href="/web/crm">Painel</a>
+    <a class="btn btn-secondary" href="/web/crm/review">Revisar empresas</a>
+    <a class="btn btn-primary" href="/web/crm/companies/new">Nova empresa</a>
+  </div>
+</section>
+
+<section class="card">
+  <div class="card-head"><h2 class="card-title">Buscar empresas</h2></div>
+  <form method="get" action="/web/crm/companies">
+    <div class="form-grid-3">
+      <div class="field">
+        <label for="q">Empresa, CNPJ ou contato</label>
+        <input type="search" id="q" name="q" value="{{ filters.q }}" placeholder="Nome, e-mail ou CNPJ">
+      </div>
+      <div class="field">
+        <label for="status">Relacionamento</label>
+        <select id="status" name="status">
+          <option value="">Todos</option>
+          {% for status in statuses %}<option{% if status == filters.status %} selected{% endif %}>{{ status }}</option>{% endfor %}
+        </select>
+      </div>
+      {% for field, label in [('city', 'Cidade'), ('state', 'UF'), ('segment', 'Segmento')] %}
+      <div class="field">
+        <label for="{{ field }}">{{ label }}</label>
+        <select id="{{ field }}" name="{{ field }}">
+          <option value="">Todos</option>
+          {% for choice in choices[field] %}<option{% if choice == filters[field] %} selected{% endif %}>{{ choice }}</option>{% endfor %}
+        </select>
+      </div>
+      {% endfor %}
+      <div class="field">
+        <label for="action">Prazo de acompanhamento</label>
+        <select id="action" name="action">
+          <option value="">Todos</option>
+          {% for value, label in [('overdue', 'Atrasado'), ('upcoming', 'Próximos sete dias'), ('none', 'Sem prazo definido')] %}
+          <option value="{{ value }}"{% if value == filters.action %} selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="field">
+        <label for="next_action">Próxima ação</label>
+        <input type="search" id="next_action" name="next_action" value="{{ filters.next_action }}">
+      </div>
+    </div>
+    <div class="actions mt-8">
+      <button type="submit" class="btn btn-primary">Filtrar</button>
+      <a class="btn btn-secondary" href="/web/crm/companies">Limpar filtros</a>
+    </div>
+  </form>
+</section>
+
+<section class="card">
+  <div class="card-head"><h2 class="card-title">Empresas encontradas <span class="badge">{{ total }}</span></h2></div>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th scope="col">Empresa</th><th scope="col">Cidade / UF</th><th scope="col">Relacionamento</th><th scope="col">E-mails</th><th scope="col">Próxima ação</th></tr></thead>
+      <tbody>
+        {% for company in companies %}
+        <tr>
+          <td><strong><a href="/web/crm/companies/{{ company.id }}">{{ company.name }}</a></strong>
+          {% if company.cnpj %}<br><small>{{ company.cnpj }}</small>{% endif %}
+          {% if company.client_id %}<br><span class="badge">Cliente vinculado</span>{% endif %}
+          </td>
+          <td>{{ (company.city ~ "/" ~ company.state) if company.city and company.state else company.city or company.state or "—" }}</td>
+          <td><span class="badge{% if company.status == 'A revisar' %} warning{% endif %}">{{ company.status }}</span></td>
+          <td>
+            {% for item in contacts.get(company.id, []) if item.data.email %}
+              {{ item.data.email }}{% if not loop.last %}<br>{% endif %}
+            {% else %}—{% endfor %}
+          </td>
+          <td>{{ company.next_action or "—" }}{% if company.follow_up_date %}<br>{{ date_br(company.follow_up_date) }}{% endif %}</td>
+        </tr>
+        {% else %}
+        <tr><td colspan="5">Nenhuma empresa encontrada.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {{ pagination(request, page, pages) }}
+</section>
+{% endblock %}

@@ -1,0 +1,239 @@
+{% extends "base.html" %}
+{% from "crm/_macros.html" import classify_form, contact_warnings, date_br, input %}
+{% set company_url = "/web/crm/companies/" ~ company.id %}
+{% block content %}
+<link rel="stylesheet" href="/assets/crm.css">
+<section class="page-header">
+  <div>
+    <h1 class="page-title">{{ company.name }}</h1>
+    {% if company.trade_name %}<p class="page-subtitle">{{ company.trade_name }}</p>{% endif %}
+    <div class="meta-line">
+      <span class="badge{% if company.status == 'A revisar' %} warning{% else %} primary{% endif %}">{{ company.status }}</span>
+      {% if company.client_id %}<a class="badge" href="/web/clients/{{ company.client_id }}">Cliente vinculado</a>{% endif %}
+    </div>
+  </div>
+  <div class="actions">
+    <a class="btn btn-secondary" href="/web/crm/companies">Ver empresas</a>
+    <a class="btn btn-primary" href="{{ company_url }}/edit">Editar empresa</a>
+  </div>
+</section>
+
+<nav class="actions" aria-label="Seções da empresa">
+  <a class="btn btn-ghost" href="#cliente">Cliente</a>
+  <a class="btn btn-ghost" href="#contatos">Contatos</a>
+  <a class="btn btn-ghost" href="#propostas">Propostas e serviços</a>
+  <a class="btn btn-ghost" href="#interacoes">Interações</a>
+  <a class="btn btn-ghost" href="#origem">Origem e auditoria</a>
+</nav>
+
+<section class="card">
+  <div class="card-head"><h2 class="card-title">Dados da empresa</h2></div>
+  <dl class="crm-data">
+    {% for label, value in [
+      ("CNPJ", company.cnpj), ("Segmento", company.segment),
+      ("Cidade", company.city), ("UF", company.state), ("Origem", company.source),
+      ("Próxima ação", company.next_action)
+    ] %}
+    <div><dt>{{ label }}</dt><dd>{{ value or "—" }}</dd></div>
+    {% endfor %}
+    <div><dt>Último contato</dt><dd>{{ date_br(company.last_contact) }}</dd></div>
+    <div><dt>Prazo de acompanhamento</dt><dd>{{ date_br(company.follow_up_date) }}</dd></div>
+  </dl>
+  {% if company.notes %}<p class="crm-preserve">{{ company.notes }}</p>{% endif %}
+</section>
+
+<section id="classificacao" class="card">
+  <div class="card-head">
+    <div>
+      <h2 class="card-title">Classificação</h2>
+      {% if company.reviewed_at %}<p class="card-subtitle">Confirmada em {{ date_br(company.reviewed_at[:10]) }}</p>{% endif %}
+    </div>
+  </div>
+  {{ classify_form(company, statuses) }}
+</section>
+
+<section id="cliente" class="card">
+  <div class="card-head">
+    <div>
+      <h2 class="card-title">Cadastro de cliente</h2>
+      {% if client %}<p class="card-subtitle"><a href="/web/clients/{{ client.id }}">{{ client.razao_social }}</a></p>{% endif %}
+    </div>
+    {% if client %}
+    <a class="btn btn-primary" href="/web/proposals/new?client_id={{ client.id }}">Criar proposta técnica</a>
+    {% endif %}
+  </div>
+  {% if error %}<p class="alert error" role="alert">{{ error }}</p>{% endif %}
+  {% if client %}
+    {% if technical_proposals %}
+    <h3>Propostas técnicas</h3>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th scope="col">Proposta</th><th scope="col">Data</th><th scope="col">Objeto</th><th scope="col">Valor</th></tr></thead>
+        <tbody>
+          {% for proposal in technical_proposals %}
+          <tr>
+            <td><a href="/web/proposals/{{ proposal.id }}">{{ proposal.numero }}/{{ proposal.revisao }}</a></td>
+            <td>{{ format_date_br(proposal.data_geracao) }}</td>
+            <td>{{ proposal.objeto_texto or proposal.equipamento_nome or "—" }}</td>
+            <td>{{ format_brl(proposal.valor_total) }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}<p class="muted">Nenhuma proposta técnica neste cadastro.</p>{% endif %}
+    {% if services %}
+    <h3>Chamados de serviço</h3>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th scope="col">Chamado</th><th scope="col">Abertura</th><th scope="col">Execução</th></tr></thead>
+        <tbody>
+          {% for service in services %}
+          <tr>
+            <td><a href="/web/services/{{ service.id }}">{{ service.summary }}</a></td>
+            <td>{{ format_date_br(service.opened_on) }}</td>
+            <td>{{ {"completed": "Concluída", "in_progress": "Em andamento", "not_started": "Não iniciada"}.get(service.execution_status, service.execution_status) }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}<p class="muted">Nenhum chamado de serviço neste cadastro.</p>{% endif %}
+  {% else %}
+    <p class="muted">Vincule um cliente para abrir o histórico técnico e criar propostas pelo cadastro existente.</p>
+    {% if candidates or other_clients %}
+    <form method="post" action="{{ company_url }}/link-client">
+      <div class="field">
+        <label for="client_id">Cliente existente</label>
+        <select id="client_id" name="client_id" required>
+          <option value="">Selecione um cliente</option>
+          {% for title, items in [("Mesmo nome ou CNPJ", candidates), ("Outros clientes", other_clients)] if items %}
+          <optgroup label="{{ title }}">
+            {% for item in items %}
+            <option value="{{ item.id }}">{{ [item.razao_social, item.cnpj, item.cidade_uf]|select|join(" · ") }} · cadastro {{ item.id }}</option>
+            {% endfor %}
+          </optgroup>
+          {% endfor %}
+        </select>
+      </div>
+      <label class="crm-checkbox"><input type="checkbox" name="confirmed" value="yes" required> Confirmo o vínculo com o cliente selecionado.</label>
+      <button class="btn btn-primary" type="submit">Vincular ao cliente</button>
+    </form>
+    {% endif %}
+    <details class="crm-item">
+      <summary>Cadastrar novo cliente</summary>
+      <form method="post" action="{{ company_url }}/create-client" class="mt-12">
+        <div class="form-grid-3">
+          {{ input({"razao_social": company.name}, "razao_social", "Razão social", required=true, maxlength=255) }}
+          {{ input({"cnpj": company.cnpj}, "cnpj", "CNPJ", maxlength=32) }}
+          {{ input({"cidade_uf": [company.city, company.state]|select|join("/")}, "cidade_uf", "Cidade / UF", maxlength=80) }}
+        </div>
+        <label class="crm-checkbox"><input type="checkbox" name="confirmed" value="yes" required> Confirmo a criação de um novo cliente vinculado a esta empresa.</label>
+        <button class="btn btn-primary" type="submit">Cadastrar e vincular</button>
+      </form>
+    </details>
+  {% endif %}
+</section>
+
+<section id="contatos" class="card">
+  <div class="card-head">
+    <div>
+      <h2 class="card-title">Contatos do CRM</h2>
+      <p class="card-subtitle">A validação do contato se aplica ao acompanhamento comercial.</p>
+    </div>
+    <a class="btn btn-primary" href="{{ company_url }}/contacts/new">Novo contato</a>
+  </div>
+  {% for item in contacts %}
+  <div class="crm-item">
+    <div class="card-head">
+      <div>
+        <h3 class="card-title">{{ item.data.name or item.data.role or "Contato sem nome" }}</h3>
+        {% if item.data.name and item.data.role %}<p class="card-subtitle">{{ item.data.role }}</p>{% endif %}
+      </div>
+      <a class="btn btn-secondary" href="{{ company_url }}/contacts/{{ item.data.id }}/edit">Editar contato</a>
+    </div>
+    <dl class="crm-data">
+      {% for label, value in [
+        ("E-mail", item.data.email), ("Telefone", item.data.phone), ("WhatsApp", item.data.whatsapp),
+        ("Validação", item.data.validation), ("Origem", item.data.source)
+      ] %}
+      {% if value %}<div><dt>{{ label }}</dt><dd>{{ value }}</dd></div>{% endif %}
+      {% endfor %}
+    </dl>
+    {% if item.data.notes %}<p class="crm-preserve">{{ item.data.notes }}</p>{% endif %}
+    {{ contact_warnings(item) }}
+  </div>
+  {% else %}<p class="muted">Nenhum contato cadastrado.</p>{% endfor %}
+</section>
+
+<section id="propostas" class="card">
+  <div class="card-head">
+    <div>
+      <h2 class="card-title">Propostas e serviços registrados no CRM</h2>
+      <p class="card-subtitle">Histórico comercial e referências a atendimentos anteriores.</p>
+    </div>
+    <a class="btn btn-secondary" href="{{ company_url }}/proposals/new">Registrar proposta ou serviço</a>
+  </div>
+  {% for proposal in proposals %}
+  <div class="crm-item">
+    <div class="card-head">
+      <div>
+        <h3 class="card-title">{{ proposal.description }}</h3>
+        <p class="card-subtitle">{{ [proposal.kind, proposal.number, proposal.status]|select|join(" · ") }}</p>
+      </div>
+      <a class="btn btn-secondary" href="{{ company_url }}/proposals/{{ proposal.id }}/edit">Editar registro</a>
+    </div>
+    <dl class="crm-data">
+      <div><dt>Data</dt><dd>{{ date_br(proposal.date) }}</dd></div>
+      {% if proposal.amount_cents is not none %}<div><dt>Valor</dt><dd>{{ format_brl(proposal.amount_cents / 100) }}</dd></div>{% endif %}
+    </dl>
+    {% if proposal.notes %}<p class="crm-preserve">{{ proposal.notes }}</p>{% endif %}
+  </div>
+  {% else %}<p class="muted">Nenhuma proposta ou serviço registrado no CRM.</p>{% endfor %}
+</section>
+
+<section id="interacoes" class="card">
+  <div class="card-head">
+    <h2 class="card-title">Interações</h2>
+    <a class="btn btn-primary" href="{{ company_url }}/interactions/new">Registrar interação</a>
+  </div>
+  {% for interaction in interactions %}
+  <div class="crm-item">
+    <h3 class="card-title">{{ interaction.kind }}</h3>
+    <p class="card-subtitle">{{ date_br(interaction.date) }}</p>
+    <p class="crm-preserve">{{ interaction.notes }}</p>
+    {% if interaction.next_action %}
+    <p><strong>Próxima ação</strong> {{ interaction.next_action }}{% if interaction.follow_up_date %} · {{ date_br(interaction.follow_up_date) }}{% endif %}</p>
+    {% endif %}
+  </div>
+  {% else %}<p class="muted">Nenhuma interação registrada.</p>{% endfor %}
+</section>
+
+<section id="origem" class="card">
+  <div class="card-head"><h2 class="card-title">Origem e auditoria</h2></div>
+  {% if import_record %}
+  <p><a href="/web/crm/originals/{{ import_record.id }}">Baixar planilha original · {{ import_record.filename }}</a></p>
+  {% endif %}
+  {% if original %}
+  <details class="crm-item">
+    <summary>Dados originais da planilha</summary>
+    <pre class="crm-preserve">{{ original }}</pre>
+  </details>
+  {% endif %}
+  {% if source_snapshot %}
+  <details class="crm-item">
+    <summary>Registro original do CRM anterior</summary>
+    <pre class="crm-preserve">{{ source_snapshot }}</pre>
+  </details>
+  {% endif %}
+  {% if audit %}
+  <h3>Histórico de alterações</h3>
+    {% for item, changes in audit %}
+    <details class="crm-item">
+      <summary>{{ item.event }}{% if item.created_at %} · {{ date_br(item.created_at[:10]) }}{% endif %}</summary>
+      {% if changes %}<pre class="crm-preserve">{{ changes }}</pre>{% endif %}
+    </details>
+    {% endfor %}
+  {% else %}<p class="muted">Nenhuma alteração registrada.</p>{% endif %}
+</section>
+{% endblock %}

@@ -31,6 +31,8 @@ services:
       APP_HOST: 0.0.0.0
       APP_PORT: 8000
       APP_RELOAD: "false"
+      BACKGROUND_JOBS_ENABLED: "false"
+      CRM_DATA_DIR: /app/data/crm
       LLM_PROVIDER: gemini
       LIBREOFFICE_CMD: /usr/bin/soffice
       TEMPLATE_DOC_PATH: /app/data/doc_templates/proposta_template.docx
@@ -57,6 +59,7 @@ services:
       - "127.0.0.1:8013:8000"
     volumes:
       - ./output:/app/data/output
+      - ../local-data/adbalancas-8013/crm:/app/data/crm
       - ../local-data/adbalancas-8013/doc_templates:/app/data/doc_templates:ro
       - ./.models/assistant_voice:/app/.models/assistant_voice:rw
       - ./doc_templates:/app/doc_templates:ro

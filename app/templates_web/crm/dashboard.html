@@ -1,0 +1,63 @@
+{% extends "base.html" %}
+{% from "crm/_macros.html" import date_br %}
+{% block content %}
+<section class="page-header">
+  <div>
+    <h1 class="page-title">CRM comercial</h1>
+    <p class="page-subtitle">Empresas de prospecção, revisão de contatos e próximos retornos.</p>
+  </div>
+  <div class="actions">
+    <a class="btn btn-secondary" href="/web/crm/import">Importar Excel</a>
+    <a class="btn btn-primary" href="/web/crm/companies/new">Nova empresa</a>
+  </div>
+</section>
+
+<section class="kpi-grid" aria-label="Resumo do CRM">
+  <div class="kpi-card">
+    <h2 class="kpi-label">Empresas de prospecção</h2>
+    <p class="kpi-value">{{ total }}</p>
+    <p class="kpi-note"><a href="/web/crm/companies">Ver empresas</a></p>
+  </div>
+  <div class="kpi-card">
+    <h2 class="kpi-label">A revisar</h2>
+    <p class="kpi-value">{{ counts.get("A revisar", 0) }}</p>
+    <p class="kpi-note"><a href="/web/crm/review">Abrir fila de revisão</a></p>
+  </div>
+  <div class="kpi-card{% if overdue %} is-danger{% endif %}">
+    <h2 class="kpi-label">Ações atrasadas</h2>
+    <p class="kpi-value">{{ overdue }}</p>
+    <p class="kpi-note"><a href="/web/crm/companies?action=overdue">Ver atrasos</a></p>
+  </div>
+</section>
+
+<section class="card">
+  <div class="card-head"><h2 class="card-title">Acompanhamento</h2></div>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th scope="col">Empresa</th><th scope="col">Próxima ação</th><th scope="col">Prazo</th></tr></thead>
+      <tbody>
+        {% for company in actions %}
+        <tr>
+          <td><a href="/web/crm/companies/{{ company.id }}">{{ company.name }}</a></td>
+          <td>{{ company.next_action }}</td>
+          <td>{{ date_br(company.follow_up_date) }}
+            {% if company.follow_up_date < today %}<span class="badge danger">Atrasada</span>{% endif %}
+          </td>
+        </tr>
+        {% else %}
+        <tr><td colspan="3">Nenhuma ação atrasada ou prevista nos próximos sete dias.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section class="card">
+  <div class="card-head"><h2 class="card-title">Relacionamento</h2></div>
+  <div class="actions">
+    {% for status in statuses %}
+    <a class="btn btn-secondary" href="/web/crm/companies?status={{ status|urlencode }}">{{ status }} ({{ counts.get(status, 0) }})</a>
+    {% endfor %}
+  </div>
+</section>
+{% endblock %}

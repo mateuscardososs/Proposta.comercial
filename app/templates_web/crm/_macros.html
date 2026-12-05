@@ -1,0 +1,73 @@
+{% macro input(values, key, label, type="text", required=false, maxlength=20000) %}
+<div class="field{% if required %} required{% endif %}">
+  <label for="{{ key }}">{{ label }}</label>
+  <input id="{{ key }}" name="{{ key }}" type="{{ type }}" value="{{ values.get(key) or '' }}"
+         {% if type != "date" %}maxlength="{{ maxlength }}"{% endif %}{% if required %} required{% endif %}>
+</div>
+{% endmacro %}
+
+{% macro textarea(values, key, label, required=false) %}
+<div class="field{% if required %} required{% endif %}">
+  <label for="{{ key }}">{{ label }}</label>
+  <textarea id="{{ key }}" name="{{ key }}" rows="4" maxlength="20000"{% if required %} required{% endif %}>{{ values.get(key) or "" }}</textarea>
+</div>
+{% endmacro %}
+
+{% macro select_field(values, key, label, options) %}
+<div class="field required">
+  <label for="{{ key }}">{{ label }}</label>
+  <select id="{{ key }}" name="{{ key }}" required>
+    <option value="">Selecione</option>
+    {% for option in options %}
+    <option{% if values.get(key) == option %} selected{% endif %}>{{ option }}</option>
+    {% endfor %}
+  </select>
+</div>
+{% endmacro %}
+
+{% macro date_br(value) -%}
+  {%- if value and value|length == 10 and value[4] == '-' and value[7] == '-' -%}
+    <time datetime="{{ value }}">{{ value[8:] }}/{{ value[5:7] }}/{{ value[:4] }}</time>
+  {%- else -%}
+    {{ value or "—" }}
+  {%- endif -%}
+{%- endmacro %}
+
+{% macro pagination(request, page, pages) %}
+{% if pages > 1 %}
+<nav class="actions mt-12" aria-label="Paginação">
+  {% if page > 1 %}<a class="btn btn-secondary" href="{{ request.url.include_query_params(page=page - 1) }}">Anterior</a>{% endif %}
+  <span>Página {{ page }} de {{ pages }}</span>
+  {% if page < pages %}<a class="btn btn-secondary" href="{{ request.url.include_query_params(page=page + 1) }}">Próxima</a>{% endif %}
+</nav>
+{% endif %}
+{% endmacro %}
+
+{% macro classify_form(company, statuses, review=false) %}
+<form class="actions mt-12" method="post" action="/web/crm/companies/{{ company.id }}/classify">
+  {% if review %}<input type="hidden" name="return_to" value="review">{% endif %}
+  <div class="field">
+    <label for="status-{{ company.id }}">Relacionamento</label>
+    <select id="status-{{ company.id }}" name="status" required>
+      <option value="">Selecione uma classificação</option>
+      {% for status in statuses %}<option>{{ status }}</option>{% endfor %}
+    </select>
+  </div>
+  <button class="btn btn-primary" type="submit">Confirmar classificação</button>
+</form>
+{% endmacro %}
+
+{% macro contact_warnings(item) %}
+  {% if item.duplicates or item.warnings %}
+  <ul class="crm-warnings">
+    {% if item.duplicates %}
+      <li><strong>E-mail repetido.</strong> Confira em
+      {% for id, name in item.duplicates.items() %}
+        <a href="/web/crm/companies/{{ id }}">{{ name }}</a>{% if not loop.last %}, {% endif %}
+      {% endfor %}
+      </li>
+    {% endif %}
+    {% for warning in item.warnings %}<li>{{ warning }}</li>{% endfor %}
+  </ul>
+  {% endif %}
+{% endmacro %}

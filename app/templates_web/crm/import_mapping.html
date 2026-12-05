@@ -1,0 +1,72 @@
+{% extends "base.html" %}
+
+{% block content %}
+<section class="card" aria-labelledby="mapping-title">
+  <div class="card-head">
+    <div>
+      <h1 class="card-title" id="mapping-title">Conferir colunas</h1>
+      <p class="card-subtitle">{{ workbook.filename }} · {{ workbook.count }} registros</p>
+    </div>
+    <div class="actions"><a class="btn btn-ghost" href="{{ base }}">Selecionar outra planilha</a></div>
+  </div>
+  {% if error %}<p class="alert error" role="alert">{{ error }}</p>{% endif %}
+  <details>
+    <summary>Corrigir a linha de cabeçalho</summary>
+    <p>Selecione a linha que contém os nomes das colunas. Os registros começam na linha seguinte.</p>
+    <form method="post" action="{{ base }}/mapping">
+      <input type="hidden" name="stage_token" value="{{ stage_token }}">
+      <input type="hidden" name="change_headers" value="yes">
+      <div class="form-grid-2">
+        {% for sheet in workbook.sheets %}
+        <div class="field">
+          <label for="header-{{ loop.index0 }}">{{ sheet.name }}</label>
+          <select id="header-{{ loop.index0 }}" name="header_row_{{ loop.index0 }}">
+            <option value="0" {% if sheet.header_row == 0 %}selected{% endif %}>Sem cabeçalho</option>
+            {% for number, summary in sheet.candidates %}
+            <option value="{{ number }}" {% if number == sheet.header_row %}selected{% endif %}>Linha {{ number }} — {{ summary }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        {% endfor %}
+      </div>
+      <div class="actions"><button class="btn btn-secondary" type="submit">Aplicar cabeçalhos</button></div>
+    </form>
+  </details>
+</section>
+
+<form class="content-stack" method="post" action="{{ base }}/mapping">
+  <input type="hidden" name="stage_token" value="{{ stage_token }}">
+  {% for sheet in workbook.sheets %}
+  {% set sheet_index = loop.index0 %}
+  <section class="card" aria-labelledby="sheet-{{ sheet_index }}">
+    <div class="card-head">
+      <div>
+        <h2 class="card-title" id="sheet-{{ sheet_index }}">{{ sheet.name }}</h2>
+        <p class="card-subtitle">
+          {% if sheet.header_row %}Cabeçalho na linha {{ sheet.header_row }}{% else %}Sem cabeçalho{% endif %}
+          · {{ sheet.rows|length }} registros
+        </p>
+      </div>
+    </div>
+    {% if sheet.rows %}
+    <div class="form-grid-3">
+      {% for field, details in fields.items() %}
+      <div class="field">
+        <label for="column-{{ sheet_index }}-{{ field }}">{{ details[0] }}{% if field == "name" %} (obrigatório){% endif %}</label>
+        <select id="column-{{ sheet_index }}-{{ field }}" name="{{ sheet_index }}_{{ field }}" {% if field == "name" %}required{% endif %}>
+          <option value="">{% if field == "name" %}Selecione a coluna{% else %}Sem mapeamento{% endif %}</option>
+          {% for header, letter in sheet.columns %}
+          <option value="{{ loop.index0 }}" {% if sheet.mapping[field] == loop.index0|string %}selected{% endif %}>{{ letter }} — {{ header }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      {% endfor %}
+    </div>
+    {% else %}
+    <p>Nenhum registro abaixo do cabeçalho.</p>
+    {% endif %}
+  </section>
+  {% endfor %}
+  <div class="actions"><button class="btn btn-primary" type="submit">Ver prévia da importação</button></div>
+</form>
+{% endblock %}
