@@ -457,8 +457,11 @@
 .comfort-ui details > summary {
   align-content: center;
   min-height: var(--comfort-target);
-  color: var(--brand-dark);
   font-weight: 700;
+}
+
+.comfort-ui details > summary:not(.btn) {
+  color: var(--brand-dark);
 }
 
 .comfort-ui :is(section[id], summary[id]) {
@@ -469,7 +472,8 @@
 .comfort-ui .proposal-page :is(.step, .step strong),
 .comfort-ui .report-facts dt,
 .comfort-ui .user-form-page .checkbox-inline,
-.comfort-ui .import-page :is(.drop-sub, .selected-files),
+.comfort-ui .import-page .upload-dropzone .drop-sub,
+.comfort-ui .import-page .selected-files,
 .comfort-ui :is(
   .assistant-local-strip,
   .assistant-message-label,
