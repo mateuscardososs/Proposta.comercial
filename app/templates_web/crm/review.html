@@ -1,0 +1,89 @@
+{% extends "base.html" %}
+{% from "crm/_macros.html" import classify_form, contact_warnings, pagination %}
+{% block content %}
+<link rel="stylesheet" href="/assets/crm.css">
+<section class="page-header crm-page-header">
+  <div>
+    <h1 class="page-title">{{ title }}</h1>
+    {% if not conflict_company %}
+    <p class="page-subtitle">Confira os dados de uma empresa por vez e escolha a situação do relacionamento.</p>
+    {% endif %}
+  </div>
+  <div class="actions">
+    <a class="btn btn-secondary" href="/web/crm">Painel do CRM</a>
+    <a class="btn btn-secondary" href="/web/crm/companies">Ver empresas</a>
+  </div>
+</section>
+
+{% if conflict_company %}
+<section class="card">
+  <p class="alert warning" role="alert"><strong>{{ conflict_company.name }}</strong> já foi revisada. A classificação atual foi mantida.</p>
+  <div class="actions mt-12">
+    <a class="btn btn-primary" href="/web/crm/review">Voltar à fila</a>
+    <a class="btn btn-secondary" href="/web/crm/companies/{{ conflict_company.id }}#classificacao">Abrir ficha e corrigir</a>
+  </div>
+</section>
+{% else %}
+{% if notice %}<p class="alert success" role="status"><strong>{{ notice }}</strong></p>{% endif %}
+
+{% for company in companies %}
+{% set company_url = "/web/crm/companies/" ~ company.id %}
+<article class="card crm-review-card" aria-labelledby="company-under-review">
+  <div class="crm-review-heading">
+    <div>
+      <p class="crm-review-count">{{ total }} {{ 'empresa a revisar' if total == 1 else 'empresas a revisar' }}</p>
+      <h2 id="company-under-review">{{ company.name }}</h2>
+      {% if company.trade_name %}<p class="card-subtitle">{{ company.trade_name }}</p>{% endif %}
+    </div>
+    <span class="badge warning">A revisar</span>
+  </div>
+
+  <div class="crm-review-grid">
+    <section class="crm-review-step crm-review-details" aria-labelledby="check-company-data">
+      <h3 class="crm-step-title" id="check-company-data"><span aria-hidden="true">1</span> Conferir dados</h3>
+      <dl class="crm-data">
+        <div><dt>Origem</dt><dd>{{ company.source or "Não informada" }}</dd></div>
+        {% if company.cnpj %}<div><dt>CNPJ</dt><dd>{{ company.cnpj }}</dd></div>{% endif %}
+        {% if company.city or company.state %}
+        <div><dt>Localização</dt><dd>{{ [company.city, company.state]|select|join(' / ') }}</dd></div>
+        {% endif %}
+      </dl>
+      <h4>Contatos</h4>
+      {% for item in contacts.get(company.id, []) %}
+      <div class="crm-item crm-review-contact">
+        <div class="crm-review-contact-heading">
+          <strong>{{ item.data.name or item.data.role or "Contato sem nome" }}</strong>
+          <span class="badge">{{ item.data.validation }}</span>
+        </div>
+        <dl class="crm-data">
+          <div><dt>E-mail</dt><dd>{{ item.data.email or "Não informado" }}</dd></div>
+          {% if item.data.phone or item.data.whatsapp %}
+          <div><dt>{{ 'Telefone' if item.data.phone else 'WhatsApp' }}</dt><dd>{{ item.data.phone or item.data.whatsapp }}</dd></div>
+          {% endif %}
+        </dl>
+        {{ contact_warnings(item) }}
+      </div>
+      {% else %}
+      <p class="muted">Nenhum contato cadastrado para esta empresa.</p>
+      {% endfor %}
+      <h4>Observações</h4>
+      <p class="crm-preserve">{{ company.notes or "Nenhuma observação cadastrada." }}</p>
+      <div class="actions crm-review-links">
+        <a class="btn btn-secondary" href="{{ company_url }}">Abrir ficha</a>
+        <a class="btn btn-secondary" href="{{ company_url }}#origem">Ver dados de origem</a>
+      </div>
+    </section>
+
+    {{ classify_form(company, statuses, review=true) }}
+  </div>
+</article>
+{% else %}
+<section class="card crm-empty-review" aria-labelledby="review-done">
+  <h2 class="card-title" id="review-done">Fila de revisão concluída</h2>
+  <p class="card-subtitle">Nenhuma empresa aguarda revisão. Para corrigir uma classificação, abra a ficha da empresa.</p>
+  <div class="actions"><a class="btn btn-secondary" href="/web/crm/companies">Consultar empresas</a></div>
+</section>
+{% endfor %}
+{{ pagination(request, page, pages) }}
+{% endif %}
+{% endblock %}

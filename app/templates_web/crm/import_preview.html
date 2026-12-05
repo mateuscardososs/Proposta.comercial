@@ -1,0 +1,119 @@
+{% extends "base.html" %}
+
+{% block content %}
+<section class="card" aria-labelledby="preview-title">
+  <div class="card-head">
+    <div>
+      <h1 class="card-title" id="preview-title">Prévia da importação</h1>
+      <p class="card-subtitle">{{ workbook.filename }}</p>
+    </div>
+    <div class="actions">
+      <a class="btn btn-ghost" href="{{ mapping_url }}">Rever colunas</a>
+      <a class="btn btn-ghost" href="{{ base }}">Selecionar outra planilha</a>
+    </div>
+  </div>
+  <div class="kpi-grid">
+    <div class="kpi-card"><strong class="kpi-value">{{ workbook.count }}</strong><p class="kpi-note">Registros</p></div>
+    <div class="kpi-card"><strong class="kpi-value">{{ without_email }}</strong><p class="kpi-note">Sem e-mail reconhecido</p></div>
+    <div class="kpi-card"><strong class="kpi-value">{{ duplicates }}</strong><p class="kpi-note">Com e-mail repetido</p></div>
+  </div>
+  {% if original_available %}
+  <p class="alert info" role="status">Esta planilha já foi importada. <a href="/web/crm/originals/{{ already_imported }}">Baixar original arquivado</a>.</p>
+  {% elif already_imported %}
+  <p class="alert warning" role="status">Esta planilha já foi importada e o original verificado está indisponível. É possível recuperar um original ausente com este arquivo.</p>
+  {% endif %}
+  <p>Confira os campos, avisos e valores de origem antes de confirmar.</p>
+  <div class="table-wrap" tabindex="0" aria-label="Prévia dos registros da planilha">
+    <table>
+      <thead><tr><th scope="col">Empresa e origem</th><th scope="col">Contato</th><th scope="col">Avisos</th><th scope="col">Linha original</th></tr></thead>
+      <tbody>
+      {% for row in rows %}
+        <tr>
+          <td>
+            <strong>{{ row.name }}</strong>
+            <dl>
+              <dt>Origem</dt>
+              <dd>{{ row.source }}</dd>
+              {% for field in company_fields if field in row.mapped %}
+              <dt>{{ fields[field][0] }}</dt>
+              <dd>{{ row["values"][field] or '—' }}</dd>
+              {% endfor %}
+            </dl>
+          </td>
+          <td>
+            <dl>
+              <dt>{{ fields.email[0] }}</dt>
+              <dd>{{ row.emails|join(', ') if row.emails else 'Sem e-mail reconhecido' }}</dd>
+              {% for field in contact_fields if field in row.mapped %}
+              <dt>{{ fields[field][0] }}</dt>
+              <dd>{{ row["values"][field] or '—' }}</dd>
+              {% endfor %}
+            </dl>
+          </td>
+          <td>
+            <ul>
+            {% for duplicate in row.duplicates %}
+              <li>
+                E-mail repetido · {{ duplicate.email }}
+                {% if duplicate.in_file > 1 %}<br><small>Em {{ duplicate.in_file }} registros da planilha.</small>{% endif %}
+                {% for company in duplicate.existing[:10] %}<br><a href="/web/crm/companies/{{ company.id }}">{{ company.name }}</a>{% endfor %}
+                {% if duplicate.existing|length > 10 %}<br><small>E mais {{ duplicate.existing|length - 10 }} empresas no CRM.</small>{% endif %}
+              </li>
+            {% endfor %}
+            {% for warning in row.warnings %}<li>{{ warning }}</li>{% endfor %}
+            </ul>
+          </td>
+          <td>
+            <details>
+              <summary>Ver valores originais</summary>
+              <dl>
+              {% for cell in row.original.cells %}
+                <dt>{{ cell.coordinate }} · {{ cell.header }}</dt>
+                <dd>
+                  {{ cell.value if cell.value is not none else '—' }}
+                  {% if cell.comment %}<br><small>Comentário{% if cell.comment_author %} de {{ cell.comment_author }}{% endif %} · {{ cell.comment }}</small>{% endif %}
+                  {% if cell.hyperlink_target %}<br><small>Destino do hiperlink · {{ cell.hyperlink_target }}</small>{% endif %}
+                  {% if cell.hyperlink_location %}<br><small>Localização do hiperlink · {{ cell.hyperlink_location }}</small>{% endif %}
+                </dd>
+              {% endfor %}
+              </dl>
+            </details>
+          </td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% if pages > 1 %}
+  <nav class="row-inline" aria-label="Páginas da prévia">
+    {% if page > 1 %}<a class="btn btn-ghost" href="{{ previous_url }}">Anterior</a>{% endif %}
+    <span>Página {{ page }} de {{ pages }}</span>
+    {% if page < pages %}<a class="btn btn-ghost" href="{{ next_url }}">Próxima</a>{% endif %}
+  </nav>
+  {% endif %}
+</section>
+
+{% if not original_available %}
+<section class="card" aria-labelledby="confirm-title">
+  {% if already_imported %}
+  <h2 class="card-title" id="confirm-title">Recuperar original</h2>
+  <p>O arquivo enviado tem o mesmo checksum da importação anterior. Se a cópia arquivada estiver ausente, ela será restaurada.</p>
+  {% else %}
+  <h2 class="card-title" id="confirm-title">Confirmar importação</h2>
+  <p>A planilha original será arquivada e as empresas ficarão na fila de revisão.</p>
+  {% endif %}
+  <form method="post" action="{{ base }}/confirm">
+    <input type="hidden" name="stage_token" value="{{ stage_token }}">
+    <input type="hidden" name="revision_token" value="{{ revision_token }}">
+    <p class="check-row">
+      <input id="confirm-import" type="checkbox" name="confirm" value="yes" required>
+      <label for="confirm-import">
+        {% if already_imported %}Quero recuperar o original da importação anterior.
+        {% else %}Conferi a prévia e quero importar os {{ workbook.count }} registros como “A revisar”.{% endif %}
+      </label>
+    </p>
+    <button class="btn btn-primary" type="submit">{{ 'Recuperar original' if already_imported else 'Confirmar e importar' }}</button>
+  </form>
+</section>
+{% endif %}
+{% endblock %}

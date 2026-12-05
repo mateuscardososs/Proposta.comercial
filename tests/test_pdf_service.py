@@ -53,6 +53,12 @@ def test_missing_host_and_docker_converters_fail_without_claiming_pdf(
     document.write_bytes(b"synthetic docx")
     monkeypatch.setattr(pdf_service.shutil, "which", lambda command: None)
 
+    def missing_command(*_args, **_kwargs):
+        raise FileNotFoundError("synthetic missing converter")
+
+    # Simulate the unavailable executable, independently of the host's PATH.
+    monkeypatch.setattr(pdf_service.subprocess, "run", missing_command)
+
     with pytest.raises(RuntimeError, match="LibreOffice command not found"):
         pdf_service.convert_docx_to_pdf(document, tmp_path / "report.pdf")
 

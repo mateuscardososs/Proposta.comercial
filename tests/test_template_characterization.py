@@ -1,4 +1,4 @@
-"""Fixed whole-HTML baselines captured before extracting Jinja includes."""
+"""Fixed whole-HTML baselines for the shared UI and existing proposal forms."""
 from hashlib import sha256
 from types import SimpleNamespace
 
@@ -56,10 +56,10 @@ def render_case(case):
 
 
 @pytest.mark.parametrize(("case", "expected"), [
-    ("shell_anonymous", "d2cd6f42ba4b32ad43493b622263f5d4d89e766998a45bfa600836babef499a6"),
-    ("shell_authenticated", "35fbc0c8ab9119db0284870c7123fd5564211a4b0ace0704a6525cd9902ecc44"),
-    ("proposal_new", "92c479fa599b863d7c46281241abb02a1c8cd542bd87fd04ce204892c15330e3"),
-    ("proposal_revision", "aefa614fa391d9b57f8f90ef50ee4336ea0a699e4ca45172baced1e230363f74"),
+    ("shell_anonymous", "052aff037640241ce9bcff1a2a1e8d71622b13080f45716525200c8057a69fe6"),
+    ("shell_authenticated", "76e11e8a41c3b99110d74df361f678872af6181d848ed936be58806668d5b9a6"),
+    ("proposal_new", "f038ec46f13f9b063fe33e890f475ff630c5d16999651bae2ca02dbb58b012be"),
+    ("proposal_revision", "459f4b395a736fb7ba7ee92b9de7d1f10214c7cee2d54ed6f4c8b30ce07dbb4f"),
 ])
-def test_integral_html_matches_pre_extraction_baseline(case, expected):
+def test_integral_html_matches_baseline(case, expected):
     assert sha256(render_case(case).encode("utf-8")).hexdigest() == expected

@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+{% from "crm/_macros.html" import input, select_field, textarea %}
+{% block content %}
+<section class="page-header">
+  <div>
+    <h1 class="page-title">{{ title }}</h1>
+    <p class="page-subtitle"><a href="/web/crm/companies/{{ company.id }}">{{ company.name }}</a></p>
+  </div>
+</section>
+
+<section class="card">
+  {% if error %}<p class="alert error" role="alert">{{ error }}</p>{% endif %}
+  <form method="post" action="{{ request.url.path }}">
+    {% if kind == "contact" %}
+    <div class="form-grid-3">
+      {{ input(values, "name", "Nome") }}
+      {{ input(values, "role", "Cargo ou setor") }}
+      {{ input(values, "email", "E-mail", type="email") }}
+      {{ input(values, "phone", "Telefone", type="tel") }}
+      {{ input(values, "whatsapp", "WhatsApp", type="tel") }}
+      {{ select_field(values, "validation", "Validação", validations) }}
+      {{ input(values, "source", "Origem") }}
+    </div>
+    {{ textarea(values, "notes", "Observações") }}
+    {% elif kind == "proposal" %}
+    <div class="form-grid-3">
+      {{ select_field(values, "kind", "Tipo", ["Proposta", "Serviço"]) }}
+      {{ input(values, "number", "Número / referência") }}
+      {{ input(values, "date", "Data", type="date") }}
+      {{ input(values, "description", "Serviço ou equipamento", required=true) }}
+      {{ input(values, "amount", "Valor em reais") }}
+      {{ select_field(values, "status", "Situação", proposal_statuses) }}
+    </div>
+    {{ textarea(values, "notes", "Observações") }}
+    {% else %}
+    <div class="form-grid-2">
+      {{ select_field(values, "kind", "Tipo de interação", interaction_kinds) }}
+      {{ input(values, "date", "Data", type="date", required=true) }}
+    </div>
+    {{ textarea(values, "notes", "Relato da interação", required=true) }}
+    <div class="form-grid-2 mt-12">
+      {{ input(values, "next_action", "Próxima ação") }}
+      {{ input(values, "follow_up_date", "Prazo de acompanhamento", type="date") }}
+    </div>
+    {% endif %}
+    <div class="actions mt-12">
+      <button type="submit" class="btn btn-primary">Salvar</button>
+      <a class="btn btn-secondary" href="/web/crm/companies/{{ company.id }}">Cancelar</a>
+    </div>
+  </form>
+</section>
+{% endblock %}

@@ -8,6 +8,7 @@
     <span class="badge primary">{{ "Edicao" if client else "Cadastro" }}</span>
     <span class="badge">Campo com selo vermelho = obrigatorio</span>
   </div></div>
+  {% if client %}<div class="actions"><a class="btn btn-secondary" href="/web/crm/companies/new?client_id={{ client.id }}">Abrir / cadastrar no CRM</a></div>{% endif %}
 </section>
 
 <section class="card">

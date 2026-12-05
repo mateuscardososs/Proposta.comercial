@@ -5,37 +5,41 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="csrf-token" content="{{ request.scope.get('session', {}).get('csrf_token', '') }}">
   <title>{{ title or "Propostas AD Balancas" }}</title>
-{% include "components/base_styles.html" %}
+  {% include "components/base_styles.html" %}
+  {% include "components/comfort_tokens.html" %}
+  <link rel="stylesheet" href="/assets/comfort.css">
 </head>
-<body>
+<body class="comfort-ui">
   <a class="skip-link" href="#mainContent">Pular para o conteúdo</a>
   <header class="topbar">
     <div class="shell topbar-inner">
       <div class="topbar-head">
         <div class="brand-block">
-          <p class="brand-title">AD Balancas e Engenharia</p>
-          <p class="brand-subtitle">Gestao interna de propostas comerciais</p>
+          <span class="sidebar-brand-mark topbar-mark" aria-hidden="true">AD</span>
+          <p class="brand-title">AD Balanças e Engenharia</p>
         </div>
-        <button type="button" class="menu-toggle" id="menuToggle" data-sidebar-toggle aria-controls="siteNav" aria-expanded="false">
-          <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
-          <span class="menu-toggle-label" id="menuToggleLabel">Abrir navegação</span>
-        </button>
-        {% if request.scope.get('session', {}).get('auth_user_id') %}
-          <form method="post" action="/logout" class="session-exit">
-            <input type="hidden" name="csrf_token" value="{{ request.scope.get('session', {}).get('csrf_token', '') }}">
-            <button type="submit" class="btn btn-ghost">Sair</button>
-          </form>
-        {% endif %}
+        <div class="topbar-actions">
+          <button type="button" class="menu-toggle" id="menuToggle" data-sidebar-toggle aria-controls="siteNav" aria-expanded="false">
+            <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+            <span>Menu</span>
+          </button>
+          {% if request.scope.get('session', {}).get('auth_user_id') %}
+            <form method="post" action="/logout" class="session-exit">
+              <input type="hidden" name="csrf_token" value="{{ request.scope.get('session', {}).get('csrf_token', '') }}">
+              <button type="submit" class="btn btn-ghost">Sair</button>
+            </form>
+          {% endif %}
+        </div>
       </div>
     </div>
   </header>
 
   <div class="app-frame" id="appFrame" data-app-shell>
-    <button class="nav-overlay" id="navOverlay" type="button" aria-label="Fechar navegação" hidden></button>
+    <button class="nav-overlay" id="navOverlay" type="button" aria-label="Fechar menu" tabindex="-1" hidden></button>
     <aside class="sidebar" id="siteNav" data-sidebar aria-label="Navegação principal">
-      <div class="sidebar-brand">
-        <span class="sidebar-brand-mark" aria-hidden="true">AD</span>
-        <span class="sidebar-brand-copy"><strong>AD Balanças</strong><span>Engenharia</span></span>
+      <div class="sidebar-head">
+        <p>Navegação</p>
+        <button class="btn btn-secondary sidebar-close" id="closeMenu" type="button">Fechar menu</button>
       </div>
       <nav class="nav">
         <section class="nav-group" data-nav-group="operacao" aria-labelledby="nav-operacao"><h2 class="nav-group-title" id="nav-operacao">Operação</h2>
@@ -49,6 +53,8 @@
           <a href="/web/assistente" aria-label="Assistente" title="Assistente" {% if request.url.path.startswith('/web/assistente') %}aria-current="page"{% endif %} class="{% if request.url.path.startswith('/web/assistente') %}active{% endif %}"><span class="nav-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 3 14 9l6 2-6 2-2 6-2-6-6-2 6-2Z"/></svg></span><span class="nav-label">Assistente</span></a>
         </section>
         <section class="nav-group" data-nav-group="comercial" aria-labelledby="nav-comercial"><h2 class="nav-group-title" id="nav-comercial">Comercial</h2>
+          <a href="/web/crm" aria-label="CRM comercial" title="CRM comercial" {% if request.url.path.startswith('/web/crm') and not request.url.path.startswith('/web/crm/review') %}aria-current="page"{% endif %} class="{% if request.url.path.startswith('/web/crm') and not request.url.path.startswith('/web/crm/review') %}active{% endif %}"><span class="nav-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 3h18v18H3Z M3 10h18 M10 10v11"/></svg></span><span class="nav-label">CRM comercial</span></a>
+          <a href="/web/crm/review" aria-label="Revisar contatos" title="Revisar contatos" {% if request.url.path.startswith('/web/crm/review') %}aria-current="page"{% endif %} class="{% if request.url.path.startswith('/web/crm/review') %}active{% endif %}"><span class="nav-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 4h16v16H4Z M8 12l3 3 5-6"/></svg></span><span class="nav-label">Revisar contatos</span></a>
           <a href="/web/proposals" aria-label="Propostas" title="Propostas" {% if request.url.path.startswith('/web/proposals') %}aria-current="page"{% endif %} class="{% if request.url.path.startswith('/web/proposals') %}active{% endif %}"><span class="nav-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6 2h9l4 4v16H6Z"/><path d="M14 2v5h5M9 12h7M9 16h7"/></svg></span><span class="nav-label">Propostas</span></a>
           <a href="/web/clients" aria-label="Clientes" title="Clientes" {% if request.url.path.startswith('/web/clients') %}aria-current="page"{% endif %} class="{% if request.url.path.startswith('/web/clients') %}active{% endif %}"><span class="nav-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="4"/><path d="M2 21c0-4 3-7 7-7s7 3 7 7M16 7h6M19 4v6"/></svg></span><span class="nav-label">Clientes</span></a>
         </section>
@@ -63,7 +69,7 @@
       </nav>
     </aside>
   <main class="app-main" id="mainContent" tabindex="-1">
-    {% if request.url.path != '/' %}<nav class="breadcrumbs" aria-label="Breadcrumb"><a href="/">Hoje</a><span aria-hidden="true">/</span><span>{{ title or request.url.path.split('/')[-1]|replace('-', ' ')|replace('_', ' ')|title }}</span><button type="button" id="backButton" data-fallback="/" aria-label="Voltar">Voltar</button></nav>{% endif %}
+    {% if request.url.path != '/' %}<nav class="breadcrumbs" aria-label="Localização"><a href="/">Hoje</a><span aria-hidden="true">/</span><span>{{ title or request.url.path.split('/')[-1]|replace('-', ' ')|replace('_', ' ')|title }}</span><button type="button" id="backButton" data-fallback="/">Voltar</button></nav>{% endif %}
     <div class="layout-grid{% if full_width %} full-width{% endif %}">
       <div class="content-stack">
         {% block content %}{% endblock %}
@@ -92,7 +98,7 @@
     </div>
 
     <footer class="app-footer">
-      Plataforma interna para emissao de propostas e revisoes.
+      AD Balanças e Engenharia
     </footer>
   </main>
   </div>

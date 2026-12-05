@@ -91,6 +91,9 @@ def build_runtime_environment(
             "DATABASE_URL": parsed.render_as_string(hide_password=False),
             "AUTH_SESSION_SECRET": auth_secret,
             "AUTH_ENABLED": "true",
+            # An explicit rollout setting must not be overridden by older local files.
+            "BACKGROUND_JOBS_ENABLED": current.get("BACKGROUND_JOBS_ENABLED", "true"),
+            "CRM_DATA_DIR": current.get("CRM_DATA_DIR", "/app/data/crm"),
             "APP_ENV_FILE": "/dev/null",
             "APP_HOST": "0.0.0.0",
             "APP_PORT": "8000",

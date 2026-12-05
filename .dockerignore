@@ -1,4 +1,6 @@
 .git
+crm_data
+.worktrees
 .gitignore
 .env
 .env.*

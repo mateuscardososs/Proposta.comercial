@@ -2,7 +2,34 @@
 
 Aplicação web interna para organizar o trabalho comercial e operacional da AD Balanças: clientes, propostas, tarefas, serviços, mensagens de e-mail e lançamentos financeiros. O sistema usa FastAPI, páginas renderizadas com Jinja2 e SQLAlchemy; os fluxos existentes foram ampliados gradualmente e não dependem de um frontend separado.
 
-> **Segurança:** o projeto agora exige autenticação por sessão quando habilitado; a instância local 8013 deve permanecer na versão anterior até o primeiro administrador ser provisionado e seu login validado pelo procedimento interativo. Mantenha aplicação e PostgreSQL em `127.0.0.1`; não publique o serviço na rede ou na internet.
+> **Acesso local:** a instância Docker em 8013 exige o login existente. Mantenha aplicação e PostgreSQL em `127.0.0.1`; não publique o serviço na rede ou na internet. Em instalações novas, provisione o primeiro administrador pelo procedimento documentado antes de usar o sistema.
+
+## CRM comercial integrado
+
+Acesse `http://localhost:8013/web/crm` com o mesmo login do sistema comercial. O menu **Comercial** inclui **CRM comercial** e **Revisar contatos**. O cadastro de prospecção fica no mesmo PostgreSQL, em tabelas `crm_*`, preservando clientes, propostas técnicas, serviços e financeiro existentes.
+
+- **Revisar contatos:** confira empresa, e-mail, observações e origem; escolha a situação e salve. Registros ainda não classificados ficam **A revisar**. Corrija classificações depois na ficha da empresa.
+- **Empresas:** busque e filtre por situação, cidade, segmento e acompanhamento. Na ficha, registre contatos, propostas de referência e interações com próxima ação e prazo.
+- **Vincular cliente:** a ficha permite confirmar um vínculo com um cliente do sistema comercial ou criar esse cadastro mediante confirmação. Depois do vínculo, mostra as propostas técnicas e serviços desse cliente. Nomes semelhantes nunca são unidos automaticamente.
+- **Importar Excel:** no CRM, abra **Importar planilha**, escolha o `.xlsx`, confira as duas abas, cabeçalho e mapeamento. Revise os valores e avisos na prévia antes de confirmar. Empresas sem e-mail são aceitas; duplicatas por e-mail são sinalizadas. O lote entra **A revisar**, preservando dados, comentários, origem e arquivo original. Reenviar o mesmo arquivo não duplica o lote.
+
+O CRM não envia mensagens nem inclui contatos em campanhas. A implantação mantém `BACKGROUND_JOBS_ENABLED=false`, pausando os jobs preexistentes de e-mail/financeiro e o backfill de rascunhos. A reativação dessas rotinas deve ser uma decisão separada. Os arquivos privados do CRM ficam em `CRM_DATA_DIR`, fora de `output`, e não entram no Git.
+
+### Leitura confortável e revisão guiada
+
+O visual usa texto principal de 18 px, botões e campos maiores, cores com contraste forte e menu com nomes visíveis. No celular, **Menu** abre a navegação; **Fechar menu** ou `Esc` fecha e devolve o foco ao botão. Tabelas largas podem ser percorridas pelo teclado dentro da própria área de rolagem.
+
+Em **Revisar contatos**, confira uma empresa por vez, escolha a situação e clique em **Salvar e revisar a próxima**. A mensagem **Classificação salva** confirma a gravação; a próxima empresa começa sem classificação escolhida. O contador mostra quantas empresas ainda aguardam revisão. **Próxima** permite consultar outro registro pendente sem salvar. Para corrigir um registro revisado, abra sua ficha. Se outra pessoa já o classificou, uma mensagem preserva essa decisão e oferece acesso à correção.
+
+A apresentação foi verificada no navegador em telas de computador, celular de 390 px e zoom real de 200%, com dados fictícios. Os critérios e o escopo estão no [design aprovado](docs/superpowers/specs/2026-12-05-visual-acessivel-design.md).
+
+Para subir localmente, use o Compose existente, com os segredos privados e `.env.postgres.local` já configurados:
+
+```bash
+docker compose --env-file .env.postgres.local -p propostacomercial up -d --build
+```
+
+Não use `down -v`: esse comando remove o banco. O volume existente é `propostacomercial_postgres_data`. Consulte [o procedimento de integração e restauração](docs/crm-integracao.md) antes de migrar uma instalação ou restaurar backup.
 
 ## O que o projeto faz
 
