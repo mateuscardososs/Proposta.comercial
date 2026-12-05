@@ -39,6 +39,8 @@ from app.security.auth import _same_origin
 PREFIX = "/web/crm"
 PENDING = "A revisar"
 PAGE_SIZE = 50
+REVIEW_PAGE_SIZE = 1
+REVIEW_NOTICE_KEY = "crm_review_notice"
 COMPANY_FIELDS = tuple(field for field in STORED_COMPANY_FIELDS if field != "status")
 STORED_PROPOSAL_FIELDS = tuple(field for field in PROPOSAL_FIELDS if field != "amount") + ("amount_cents",)
 
@@ -211,15 +213,19 @@ def companies(request: Request, page: int = 1, db: Session = Depends(get_db)):
 def review(request: Request, page: int = 1, db: Session = Depends(get_db)):
     pending = CRMCompany.status == PENDING
     total = db.scalar(select(func.count()).select_from(CRMCompany).where(pending))
-    pages = max(1, (total + PAGE_SIZE - 1) // PAGE_SIZE)
+    pages = max(1, (total + REVIEW_PAGE_SIZE - 1) // REVIEW_PAGE_SIZE)
     page = min(max(1, page), pages)
     records = db.scalars(select(CRMCompany).where(pending).order_by(CRMCompany.id)
-                         .offset((page - 1) * PAGE_SIZE).limit(PAGE_SIZE)).all()
+                         .offset((page - 1) * REVIEW_PAGE_SIZE).limit(REVIEW_PAGE_SIZE)).all()
     contacts = _contact_context(db, records)
-    return _page(
-        request, "review", "Revisão de empresas", companies=records, contacts=contacts,
+    notice = request.scope.get("session", {}).pop(REVIEW_NOTICE_KEY, None)
+    response = _page(
+        request, "review", "Revisar contatos", companies=records, contacts=contacts,
         statuses=STATUSES[1:], total=total, page=page, pages=pages,
+        notice=notice,
     )
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 @router.get("/companies/new", name="crm_company_new")
@@ -374,10 +380,20 @@ async def classify(company_id: int, request: Request, db: Session = Depends(get_
     if from_review:
         query = query.where(CRMCompany.status == PENDING)
     if db.execute(query.values(**changes)).rowcount == 0:
+        if from_review:
+            return _page(
+                request, "review", "Empresa já revisada", status_code=409,
+                conflict_company=company,
+            )
         raise HTTPException(409, "Esta empresa já foi revisada. Abra a ficha para corrigir a classificação.")
     record_audit(db, company_id, "Classificação confirmada", before, changes)
     db.commit()
-    return _redirect(f"{PREFIX}/review" if from_review else f"{_company_url(company_id)}#classificacao")
+    if from_review:
+        session = request.scope.get("session")
+        if session is not None:
+            session[REVIEW_NOTICE_KEY] = "Classificação salva."
+        return _redirect(f"{PREFIX}/review")
+    return _redirect(f"{_company_url(company_id)}#classificacao")
 
 
 @router.get("/companies/{company_id}/contacts/new", name="crm_contact_new")

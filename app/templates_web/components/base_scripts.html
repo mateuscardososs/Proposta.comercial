@@ -20,70 +20,82 @@
       const toggleBtn = document.getElementById("menuToggle");
       const nav = document.getElementById("siteNav");
       const frame = document.getElementById("appFrame");
-      const label = document.getElementById("menuToggleLabel");
       const overlay = document.getElementById("navOverlay");
+      const closeButton = document.getElementById("closeMenu");
+      const background = document.querySelectorAll(".topbar, .app-main, .skip-link");
+      const mobile = window.matchMedia("(max-width: 1024px)");
 
       if (!toggleBtn || !nav) return;
 
-      function isMobileNav() {
-        return window.matchMedia("(max-width: 1024px)").matches;
+      function setDrawer(open) {
+        nav.classList.toggle("is-open", open);
+        overlay.hidden = !open;
+        document.body.classList.toggle("has-open-menu", open);
+        background.forEach((element) => { element.inert = open; });
+        if (open) {
+          nav.setAttribute("role", "dialog");
+          nav.setAttribute("aria-modal", "true");
+        } else {
+          nav.removeAttribute("role");
+          nav.removeAttribute("aria-modal");
+        }
       }
 
       function closeNav() {
-        nav.classList.remove("is-open");
-        if (overlay) overlay.hidden = true;
-        nav.removeAttribute("role");
-        nav.removeAttribute("aria-modal");
+        setDrawer(false);
+        nav.inert = true;
         toggleBtn.setAttribute("aria-expanded", "false");
-        if (label) label.textContent = "Abrir navegação";
+        toggleBtn.focus();
       }
 
       function openNav() {
-        nav.classList.add("is-open");
-        if (overlay) overlay.hidden = false;
-        nav.setAttribute("role", "dialog");
-        nav.setAttribute("aria-modal", "true");
+        setDrawer(true);
+        nav.inert = false;
         toggleBtn.setAttribute("aria-expanded", "true");
-        if (label) label.textContent = "Fechar navegação";
-        const firstLink = nav.querySelector("a");
-        if (firstLink) firstLink.focus();
+        closeButton.focus();
       }
 
       function syncNavForViewport() {
-        if (!isMobileNav()) {
-          closeNav();
-          const collapsed = localStorage.getItem("adbalancas-nav-collapsed") === "true";
-          frame.classList.toggle("is-collapsed", collapsed);
-          toggleBtn.setAttribute("aria-expanded", collapsed ? "false" : "true");
-        }
+        const focusWasInMenu = nav.contains(document.activeElement);
+        const focusWasOnClose = document.activeElement === closeButton;
+        setDrawer(false);
+        const hiddenOnDesktop = localStorage.getItem("adbalancas-nav-collapsed") === "true";
+        const hidden = mobile.matches || hiddenOnDesktop;
+        frame.classList.toggle("menu-hidden", !mobile.matches && hiddenOnDesktop);
+        nav.inert = hidden;
+        toggleBtn.setAttribute("aria-expanded", String(!hidden));
+        if (focusWasOnClose || (hidden && focusWasInMenu)) toggleBtn.focus();
       }
 
       toggleBtn.addEventListener("click", () => {
-        const isOpen = nav.classList.contains("is-open");
-        if (isOpen) closeNav();
-        else if (isMobileNav()) openNav();
+        if (mobile.matches) openNav();
         else {
-          const collapsed = frame.classList.toggle("is-collapsed");
-          localStorage.setItem("adbalancas-nav-collapsed", collapsed ? "true" : "false");
-          toggleBtn.setAttribute("aria-expanded", collapsed ? "false" : "true");
+          const hidden = frame.classList.toggle("menu-hidden");
+          localStorage.setItem("adbalancas-nav-collapsed", String(hidden));
+          nav.inert = hidden;
+          toggleBtn.setAttribute("aria-expanded", String(!hidden));
         }
       });
 
-      nav.addEventListener("click", (ev) => { if (ev.target.closest("a") && isMobileNav()) closeNav(); });
-      if (overlay) overlay.addEventListener("click", () => { closeNav(); toggleBtn.focus(); });
+      nav.addEventListener("click", (ev) => { if (ev.target.closest("a") && mobile.matches) closeNav(); });
+      closeButton.addEventListener("click", closeNav);
+      overlay.addEventListener("click", closeNav);
       document.addEventListener("keydown", (ev) => {
         if (!nav.classList.contains("is-open")) return;
-        if (ev.key === "Escape") { closeNav(); toggleBtn.focus(); return; }
+        if (ev.key === "Escape") {
+          ev.preventDefault();
+          closeNav();
+          return;
+        }
         if (ev.key === "Tab") {
-          const links = Array.from(nav.querySelectorAll("a[href]"));
-          if (!links.length) return;
-          const first = links[0], last = links[links.length - 1];
+          const controls = nav.querySelectorAll("button, a[href]");
+          const first = controls[0], last = controls[controls.length - 1];
           if (ev.shiftKey && document.activeElement === first) { ev.preventDefault(); last.focus(); }
           else if (!ev.shiftKey && document.activeElement === last) { ev.preventDefault(); first.focus(); }
         }
       });
 
-      window.addEventListener("resize", syncNavForViewport);
+      mobile.addEventListener("change", syncNavForViewport);
       syncNavForViewport();
     })();
 
@@ -94,6 +106,30 @@
         if (window.history.length > 1 && document.referrer.startsWith(window.location.origin)) window.history.back();
         else window.location.assign(button.dataset.fallback || "/");
       });
+    })();
+
+    (function () {
+      const wrappers = document.querySelectorAll(".table-wrap");
+      const tables = Array.from(wrappers, (wrapper) => [wrapper, wrapper.querySelector("table")]);
+      const synchronize = () => {
+        for (const [wrapper, table] of tables) {
+          if (!table) continue;
+          const scrolls = wrapper.scrollWidth > wrapper.clientWidth;
+          wrapper.tabIndex = scrolls ? 0 : -1;
+          if (scrolls && !wrapper.hasAttribute("role")) {
+            const heading = wrapper.closest("section")?.querySelector("h2, h3")?.textContent.trim();
+            wrapper.setAttribute("role", "region");
+            wrapper.setAttribute("aria-label", heading || "Tabela com rolagem");
+          }
+        }
+      };
+      if (!tables.length) return;
+      const observer = new ResizeObserver(synchronize);
+      for (const [wrapper, table] of tables) {
+        observer.observe(wrapper);
+        if (table) observer.observe(table);
+      }
+      synchronize();
     })();
 
     (function () {

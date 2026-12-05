@@ -1,63 +1,73 @@
 {% extends "base.html" %}
 {% from "crm/_macros.html" import date_br %}
+{% set pending = counts.get("A revisar", 0) %}
 {% block content %}
-<section class="page-header">
+<link rel="stylesheet" href="/assets/crm.css">
+<section class="page-header crm-page-header">
   <div>
     <h1 class="page-title">CRM comercial</h1>
-    <p class="page-subtitle">Empresas de prospecção, revisão de contatos e próximos retornos.</p>
+    <p class="page-subtitle">Acompanhe empresas de prospecção, contatos e próximos retornos.</p>
   </div>
   <div class="actions">
+    <a class="btn btn-secondary" href="/web/crm/companies/new">Nova empresa</a>
     <a class="btn btn-secondary" href="/web/crm/import">Importar Excel</a>
-    <a class="btn btn-primary" href="/web/crm/companies/new">Nova empresa</a>
   </div>
 </section>
 
-<section class="kpi-grid" aria-label="Resumo do CRM">
-  <div class="kpi-card">
-    <h2 class="kpi-label">Empresas de prospecção</h2>
-    <p class="kpi-value">{{ total }}</p>
-    <p class="kpi-note"><a href="/web/crm/companies">Ver empresas</a></p>
+<section class="crm-overview" aria-label="Resumo do CRM">
+  <div class="card crm-review-priority">
+    <div>
+      <h2 class="card-title">Revisão de contatos</h2>
+      <p class="crm-priority-count"><strong>{{ pending }}</strong> {{ 'empresa a revisar' if pending == 1 else 'empresas a revisar' }}</p>
+    </div>
+    <a class="btn btn-primary" href="/web/crm/review">Revisar contatos</a>
   </div>
-  <div class="kpi-card">
-    <h2 class="kpi-label">A revisar</h2>
-    <p class="kpi-value">{{ counts.get("A revisar", 0) }}</p>
-    <p class="kpi-note"><a href="/web/crm/review">Abrir fila de revisão</a></p>
-  </div>
-  <div class="kpi-card{% if overdue %} is-danger{% endif %}">
-    <h2 class="kpi-label">Ações atrasadas</h2>
-    <p class="kpi-value">{{ overdue }}</p>
-    <p class="kpi-note"><a href="/web/crm/companies?action=overdue">Ver atrasos</a></p>
-  </div>
-</section>
-
-<section class="card">
-  <div class="card-head"><h2 class="card-title">Acompanhamento</h2></div>
-  <div class="table-wrap">
-    <table>
-      <thead><tr><th scope="col">Empresa</th><th scope="col">Próxima ação</th><th scope="col">Prazo</th></tr></thead>
-      <tbody>
-        {% for company in actions %}
-        <tr>
-          <td><a href="/web/crm/companies/{{ company.id }}">{{ company.name }}</a></td>
-          <td>{{ company.next_action }}</td>
-          <td>{{ date_br(company.follow_up_date) }}
-            {% if company.follow_up_date < today %}<span class="badge danger">Atrasada</span>{% endif %}
-          </td>
-        </tr>
-        {% else %}
-        <tr><td colspan="3">Nenhuma ação atrasada ou prevista nos próximos sete dias.</td></tr>
-        {% endfor %}
-      </tbody>
-    </table>
+  <div class="card crm-summary">
+    <div>
+      <h2 class="crm-stat-heading">Empresas de prospecção</h2>
+      <p class="kpi-value">{{ total }}</p>
+      <a class="text-link" href="/web/crm/companies">Ver empresas</a>
+    </div>
+    <div>
+      <h2 class="crm-stat-heading">Ações atrasadas</h2>
+      <p class="kpi-value{% if overdue %} crm-overdue-count{% endif %}">{{ overdue }}</p>
+      <a class="text-link" href="/web/crm/companies?action=overdue">Ver atrasos</a>
+    </div>
   </div>
 </section>
 
-<section class="card">
-  <div class="card-head"><h2 class="card-title">Relacionamento</h2></div>
-  <div class="actions">
-    {% for status in statuses %}
-    <a class="btn btn-secondary" href="/web/crm/companies?status={{ status|urlencode }}">{{ status }} ({{ counts.get(status, 0) }})</a>
-    {% endfor %}
-  </div>
-</section>
+<div class="crm-dashboard-grid">
+  <section class="card" aria-labelledby="crm-followup-title">
+    <div class="card-head"><h2 class="card-title" id="crm-followup-title">Acompanhamento de retornos</h2></div>
+    {% if actions %}
+    <div class="table-wrap crm-followup-table" role="region" aria-labelledby="crm-followup-title">
+      <table>
+        <thead><tr><th scope="col">Empresa</th><th scope="col">Próxima ação</th><th scope="col">Prazo</th></tr></thead>
+        <tbody>
+          {% for company in actions %}
+          <tr>
+            <td><a href="/web/crm/companies/{{ company.id }}">{{ company.name }}</a></td>
+            <td>{{ company.next_action }}</td>
+            <td>{{ date_br(company.follow_up_date) }}
+              {% if company.follow_up_date < today %}<span class="badge danger">Atrasada</span>{% endif %}
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <p class="crm-no-followup">Nenhuma ação atrasada ou prevista nos próximos sete dias.</p>
+    {% endif %}
+  </section>
+
+  <section class="card" aria-labelledby="crm-relationships-title">
+    <div class="card-head"><h2 class="card-title" id="crm-relationships-title">Empresas por situação</h2></div>
+    <ul class="crm-status-list">
+      {% for status in statuses %}
+      <li><a href="/web/crm/companies?status={{ status|urlencode }}"><span>{{ status }}</span><strong>{{ counts.get(status, 0) }}</strong></a></li>
+      {% endfor %}
+    </ul>
+  </section>
+</div>
 {% endblock %}

@@ -1,4 +1,4 @@
-"""Fixed whole-HTML baselines, updated only for the approved CRM navigation."""
+"""Fixed whole-HTML baselines for the shared UI and existing proposal forms."""
 from hashlib import sha256
 from types import SimpleNamespace
 
@@ -56,10 +56,10 @@ def render_case(case):
 
 
 @pytest.mark.parametrize(("case", "expected"), [
-    ("shell_anonymous", "ebbb6ee2356d5762093d553174335d96638f01c470d6d5ed789427b3708a38d8"),
-    ("shell_authenticated", "d23b1bf86e09854fcbe9f0d6bc9a8a589662930cf2ccee5279f756b6da191465"),
-    ("proposal_new", "611bdba23d7e4e947872e8afb206ceff337c12a35c72f9a38e040d90ede9b220"),
-    ("proposal_revision", "f39b07a564b5fb46922f710937c0cf393b392ca1ed7fdcf195ddfd688063b41c"),
+    ("shell_anonymous", "7fc4ca96fad36eda77e1e00287c9255d75670fd997bf22faf0c7173d4cb53bba"),
+    ("shell_authenticated", "5b97018388a1d269566a76753f7a9c5f7339aab2cd5331cee02a88de607aec0d"),
+    ("proposal_new", "228ac437612057931a5eef738002daf85b8283745a7cfeaadf577b9fc3ef4fbf"),
+    ("proposal_revision", "22aae86d488d2674a2381dec4b43786e2ce32da842f758db186dfd7a4d36f4db"),
 ])
-def test_integral_html_matches_pre_extraction_baseline(case, expected):
+def test_integral_html_matches_baseline(case, expected):
     assert sha256(render_case(case).encode("utf-8")).hexdigest() == expected

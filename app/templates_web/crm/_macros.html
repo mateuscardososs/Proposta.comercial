@@ -44,16 +44,28 @@
 {% endmacro %}
 
 {% macro classify_form(company, statuses, review=false) %}
-<form class="actions mt-12" method="post" action="/web/crm/companies/{{ company.id }}/classify">
-  {% if review %}<input type="hidden" name="return_to" value="review">{% endif %}
+<form class="{{ 'crm-review-form' if review else 'actions mt-12' }}" method="post" action="/web/crm/companies/{{ company.id }}/classify">
+  {% if review %}
+  <input type="hidden" name="return_to" value="review">
+  <section class="crm-review-step" aria-labelledby="choose-status">
+    <h3 class="crm-step-title" id="choose-status"><span aria-hidden="true">2</span> Escolher situação</h3>
+  {% endif %}
   <div class="field">
-    <label for="status-{{ company.id }}">Relacionamento</label>
+    <label for="status-{{ company.id }}">{{ 'Situação da empresa' if review else 'Relacionamento' }}</label>
     <select id="status-{{ company.id }}" name="status" required>
       <option value="">Selecione uma classificação</option>
       {% for status in statuses %}<option>{{ status }}</option>{% endfor %}
     </select>
   </div>
+  {% if review %}
+  </section>
+  <section class="crm-review-step" aria-labelledby="save-status">
+    <h3 class="crm-step-title" id="save-status"><span aria-hidden="true">3</span> Salvar</h3>
+    <button class="btn btn-primary" type="submit">Salvar e revisar a próxima</button>
+  </section>
+  {% else %}
   <button class="btn btn-primary" type="submit">Confirmar classificação</button>
+  {% endif %}
 </form>
 {% endmacro %}
 

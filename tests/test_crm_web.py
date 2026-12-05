@@ -35,6 +35,32 @@ def _company(http, name="Balanças & Cia", **fields):
     return response.headers["location"]
 
 
+def _authenticated_client(db, data_dir):
+    password = "Senha-ficticia-para-CRM456!"
+    user = User(nome="Operador CRM", email="operator@example.test", senha_hash=hash_password(password))
+    db.add(user)
+    db.commit()
+
+    application = FastAPI()
+    settings = Settings(auth_enabled=True, auth_session_secret="test-secret-for-crm-web-client-456", crm_data_dir=data_dir)
+    application.state.settings = settings
+    application.state.templates = app.state.templates
+    application.state.auth_session_factory = SessionLocal
+    application.state.login_rate_limiter = configure_authentication(application, settings, session_factory=SessionLocal)
+    application.include_router(auth_router)
+    application.include_router(crm_router)
+    client = TestClient(application, follow_redirects=False)
+    assert client.get(f"{BASE}/review").status_code == 302
+
+    token = re.search(r'name="csrf_token" value="([^"]+)"', client.get("/login").text)
+    assert token
+    login = client.post("/login", headers=ORIGIN, data={
+        "email": user.email, "password": password, "csrf_token": token[1],
+    })
+    assert login.status_code == 303
+    return client
+
+
 def test_register_search_and_confirm_classification(http, db):
     assert http.get(BASE).status_code == 200
     company = _company(http, city="Recife", segment="Logística", status="Cliente ativo")
@@ -50,7 +76,7 @@ def test_register_search_and_confirm_classification(http, db):
     assert "Balanças Pernambuco" not in search.text
 
     queue = http.get(f"{BASE}/review")
-    assert company in queue.text and other in queue.text
+    assert company in queue.text and other not in queue.text
     assert http.post(f"{company}/classify", headers=ORIGIN, data={"status": ""}).status_code == 400
     response = http.post(
         f"{company}/classify", headers=ORIGIN, data={"status": "Cliente ativo"}
@@ -63,6 +89,66 @@ def test_register_search_and_confirm_classification(http, db):
     assert saved.reviewed_at
     events = db.scalars(select(CRMAudit.event).where(CRMAudit.company_id == saved.id)).all()
     assert any("Classificação" in event for event in events)
+
+
+def test_guided_review_saves_one_company_and_confirms_it_once(db, tmp_path):
+    http = _authenticated_client(db, tmp_path)
+    review_url = f"{BASE}/review"
+    first = _company(http, name="Primeira Balança", notes="Conferir após a calibração.")
+    second = _company(http, name="Segunda Balança")
+    confirmation = "Classificação salva"
+
+    queue = http.get(review_url)
+    assert queue.status_code == 200
+    assert "2 empresas a revisar" in queue.text
+    assert f'action="{first}/classify"' in queue.text
+    assert f'action="{second}/classify"' not in queue.text
+    assert "Segunda Balança" not in queue.text
+    assert "Conferir após a calibração." in queue.text
+    assert "Salvar e revisar a próxima" in queue.text
+    assert confirmation not in queue.text
+
+    invalid = http.post(f"{first}/classify", headers=ORIGIN, data={"return_to": "review"})
+    assert invalid.status_code == 400
+    unchanged = http.get(review_url).text
+    assert f'action="{first}/classify"' in unchanged
+    assert confirmation not in unchanged
+
+    saved = http.post(f"{first}/classify", headers=ORIGIN, data={
+        "status": "Cliente ativo", "return_to": "review",
+    })
+    assert saved.status_code == 303
+    assert saved.headers["location"] == review_url
+    next_record = http.get(saved.headers["location"]).text
+    assert confirmation in next_record
+    assert "1 empresa a revisar" in next_record
+    assert f'action="{second}/classify"' in next_record
+    assert f'action="{first}/classify"' not in next_record
+    assert "Segunda Balança" in next_record
+    assert "A revisar" in next_record
+    assert confirmation not in http.get(review_url).text
+    assert dict(db.execute(select(CRMCompany.name, CRMCompany.status)).all()) == {
+        "Primeira Balança": "Cliente ativo",
+        "Segunda Balança": "A revisar",
+    }
+
+    stale = http.post(f"{first}/classify", headers=ORIGIN, data={
+        "status": "Não prospectar", "return_to": "review",
+    })
+    assert stale.status_code == 409
+    assert 'href="/web/crm/review">Voltar à fila' in stale.text
+    assert f'href="{first}#classificacao">Abrir ficha e corrigir' in stale.text
+    assert confirmation not in http.get(review_url).text
+
+    last = http.post(f"{second}/classify", headers=ORIGIN, data={
+        "status": "Não prospectar", "return_to": "review",
+    })
+    assert last.status_code == 303
+    empty = http.get(review_url).text
+    assert "Fila de revisão concluída" in empty
+    assert confirmation in empty
+    assert '/classify"' not in empty
+    assert confirmation not in http.get(review_url).text
 
 
 def test_editing_preserves_original_and_requires_separate_classification(http, db):
@@ -85,6 +171,8 @@ def test_editing_preserves_original_and_requires_separate_classification(http, d
     assert saved.original_json == source
     detail = http.get(company).text
     assert "Original irrepetível &lt;script&gt;" in detail
+    assert 'href="/web/crm/review"' in detail
+    assert "Razão corrigida" in http.get(f"{BASE}/review").text
 
 
 @pytest.mark.parametrize("origin", [{}, {"Origin": "http://outside.example"}])
@@ -212,29 +300,13 @@ def test_download_originals_requires_session_and_uses_archive_checksum(db, tmp_p
     original = originals / f"{checksum}.xlsx"
     original.write_bytes(b"original workbook bytes")
     item = CRMImport(filename="Lista original.xlsx", checksum=checksum, row_count=1)
-    password = "Senha-ficticia-para-CRM456!"
-    user = User(nome="Operador CRM", email="download@example.test", senha_hash=hash_password(password))
-    db.add_all([item, user])
+    db.add(item)
     db.commit()
 
-    application = FastAPI()
-    settings = Settings(auth_enabled=True, auth_session_secret="test-secret-for-crm-archive-download-456", crm_data_dir=tmp_path)
-    application.state.settings = settings
-    application.state.templates = app.state.templates
-    application.state.auth_session_factory = SessionLocal
-    application.state.login_rate_limiter = configure_authentication(application, settings, session_factory=SessionLocal)
-    application.include_router(auth_router)
-    application.include_router(crm_router)
-    http = TestClient(application, follow_redirects=False)
-
     download_url = f"{BASE}/originals/{item.id}"
-    assert http.get(download_url).status_code == 302
-    token = re.search(r'name="csrf_token" value="([^"]+)"', http.get("/login").text)
-    assert token
-    login = http.post("/login", headers=ORIGIN, data={
-        "email": user.email, "password": password, "csrf_token": token[1],
-    })
-    assert login.status_code == 303
+    http = _authenticated_client(db, tmp_path)
+    anonymous = TestClient(http.app, follow_redirects=False)
+    assert anonymous.get(download_url).status_code == 302
     response = http.get(download_url)
     assert response.status_code == 200
     assert response.content == b"original workbook bytes"
