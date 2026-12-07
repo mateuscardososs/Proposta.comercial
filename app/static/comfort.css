@@ -602,3 +602,75 @@
     margin-inline-start: 0;
   }
 }
+
+.comfort-ui .today-brief {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  gap: 16px;
+  min-width: 0;
+}
+
+.comfort-ui :is(.today-brief .card-head, .today-brief .actions) {
+  flex-wrap: wrap;
+}
+
+.comfort-ui .operational-items {
+  overflow-wrap: anywhere;
+}
+
+.comfort-ui .operational-item-overdue {
+  border-inline-start: 3px solid var(--danger);
+}
+
+.comfort-ui .agenda-panel-body {
+  padding: 16px;
+  overflow-wrap: anywhere;
+}
+
+.comfort-ui .agenda-panel-body summary {
+  display: list-item;
+  min-height: var(--comfort-target);
+  align-content: center;
+  cursor: pointer;
+}
+
+.comfort-ui .agenda-panel-body :is(h3, h4) {
+  margin-block: 12px 4px;
+}
+
+.comfort-ui .agenda-panel-body .today-item {
+  align-items: start;
+}
+
+.comfort-ui .service-intake {
+  max-width: 760px;
+}
+
+.comfort-ui .service-intake-form {
+  display: grid;
+  gap: 16px;
+}
+
+.comfort-ui .service-confirmation {
+  display: flex;
+  gap: 12px;
+  width: fit-content;
+  color: var(--text);
+  font-size: var(--comfort-body);
+}
+
+.comfort-ui .service-intake .field-error {
+  color: var(--danger);
+  font-size: var(--comfort-subtext);
+}
+
+.comfort-ui .service-intake :is(input, select, textarea)[aria-invalid="true"] {
+  border-color: var(--danger);
+}
+
+@media (max-width: 1050px) {
+  .comfort-ui .today-brief {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

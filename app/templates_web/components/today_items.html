@@ -1,0 +1,12 @@
+{% macro operational_items(items) %}
+<ol class="today-compact-list operational-items">
+  {% for item in items %}
+    <li{% if item.rank == 0 %} class="operational-item-overdue"{% endif %}>
+      <div>
+        <strong><a class="text-link" href="{{ item.href }}">{{ item.title }}</a></strong>
+        <span>{{ item.reason }}</span>
+      </div>
+    </li>
+  {% endfor %}
+</ol>
+{% endmacro %}

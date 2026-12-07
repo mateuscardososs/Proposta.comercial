@@ -1,17 +1,31 @@
 from __future__ import annotations
 
+import hashlib
+import re
+import secrets
+from datetime import datetime
+from uuid import uuid4
+from zoneinfo import ZoneInfo
+
 from fastapi import APIRouter, Depends, Form, HTTPException, Request, status
 from fastapi.responses import FileResponse, RedirectResponse
 from pydantic import ValidationError
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.db import get_db
-from app.routers.pages import render_template
-from app.schemas import ServiceCallQuery, ServiceTechnicalReportFields
+from app.models import AssistantAction, AssistantConversation, Client
+from app.routers.web_rendering import render_template
+from app.schemas import ServiceCallQuery, ServiceEventCreate, ServiceTechnicalReportFields
+from app.security.auth import _same_origin
 from app.services import service_record_service, service_report_service
 
 router = APIRouter(tags=["services"])
+
+MANUAL_SERVICE_ACTION = "create_manual_service"
+FORM_SECURITY_ERROR = "Falha na validação de segurança da solicitação."
 
 
 @router.get("/web/services", name="web_services")
@@ -34,6 +48,158 @@ def services_page(request: Request, db: Session = Depends(get_db)) -> object:
         "services.html",
         {"calls": calls, "service_rows": service_rows, "full_width": True},
     )
+
+
+def _manual_service_session(request: Request) -> tuple[int, str]:
+    session = request.scope.get("session", {})
+    user_id = session.get("auth_user_id")
+    csrf_token = session.get("csrf_token")
+    if not isinstance(user_id, int) or not csrf_token or getattr(request.state, "user", None) is None:
+        raise HTTPException(status_code=403, detail=FORM_SECURITY_ERROR)
+    return user_id, csrf_token
+
+
+def _manual_service_form(
+    request: Request,
+    db: Session,
+    *,
+    csrf_token: str,
+    submission_id: str,
+    values: dict[str, str],
+    errors: dict[str, str] | None = None,
+    existing_service_id: int | None = None,
+    status_code: int = 200,
+) -> object:
+    customers = db.execute(
+        select(Client.id, Client.razao_social, Client.cnpj).order_by(Client.razao_social, Client.id)
+    ).all()
+    return render_template(request, "service_form.html", {
+        "title": "Novo serviço",
+        "full_width": True,
+        "customers": customers,
+        "csrf_token": csrf_token,
+        "submission_id": submission_id,
+        "values": values,
+        "errors": errors or {},
+        "existing_service_id": existing_service_id,
+    }, status_code=status_code)
+
+
+@router.get("/web/services/new", name="web_service_new")
+def new_service_page(request: Request, db: Session = Depends(get_db)) -> object:
+    _, csrf_token = _manual_service_session(request)
+    today = datetime.now(ZoneInfo(get_settings().assistant_timezone)).date()
+    return _manual_service_form(
+        request, db, csrf_token=csrf_token, submission_id=uuid4().hex,
+        values={"occurred_on": today.isoformat()},
+    )
+
+
+@router.post("/web/services/new", name="web_service_new_submit")
+def new_service_submit(
+    request: Request,
+    db: Session = Depends(get_db),
+    csrf_token: str = Form(default=""),
+    submission_id: str = Form(default=""),
+    client_id: str = Form(default=""),
+    summary: str = Form(default=""),
+    equipment: str = Form(default=""),
+    description: str = Form(default=""),
+    occurred_on: str = Form(default=""),
+    confirm: str = Form(default=""),
+) -> object:
+    user_id, expected_csrf = _manual_service_session(request)
+    if not _same_origin(request) or not secrets.compare_digest(csrf_token.encode(), expected_csrf.encode()):
+        raise HTTPException(status_code=403, detail=FORM_SECURITY_ERROR)
+    if not re.fullmatch(r"[a-f0-9]{32}", submission_id):
+        raise HTTPException(status_code=400, detail="Abra um novo formulário para salvar o serviço.")
+
+    values = {
+        "client_id": client_id,
+        "summary": summary.strip(),
+        "equipment": equipment.strip(),
+        "description": description.strip(),
+        "occurred_on": occurred_on,
+    }
+    messages = {
+        "client_id": "Selecione um cliente cadastrado.",
+        "summary": "Informe um título de até 500 caracteres.",
+        "equipment": "Use até 255 caracteres para o equipamento.",
+        "description": "Descreva o serviço em até 4.000 caracteres.",
+        "occurred_on": "Informe uma data válida.",
+    }
+    errors = {}
+    try:
+        payload = ServiceEventCreate(
+            **values, event_type="call_received", force_new_call=True,
+        )
+    except ValidationError as exc:
+        errors.update({error["loc"][0]: messages[error["loc"][0]] for error in exc.errors()})
+    if confirm != "yes":
+        errors["confirm"] = "Confirme os dados antes de salvar."
+    if not errors and (payload.client_id > 2_147_483_647 or db.get(Client, payload.client_id) is None):
+        errors["client_id"] = messages["client_id"]
+    if errors:
+        return _manual_service_form(
+            request, db, csrf_token=expected_csrf, submission_id=submission_id,
+            values=values, errors=errors, status_code=422,
+        )
+
+    action_hash = hashlib.sha256(f"{expected_csrf}:{submission_id}".encode()).hexdigest()
+    request_id = f"web-service:{action_hash}"
+    arguments = {
+        "origin": "web_manual",
+        "actor_user_id": user_id,
+        "client_id": payload.client_id,
+        "summary": payload.summary,
+        "equipment": payload.equipment,
+        "description": payload.description,
+        "occurred_on": payload.occurred_on.isoformat(),
+    }
+    existing_action = select(AssistantAction).where(
+        AssistantAction.request_id == request_id,
+        AssistantAction.action_type == MANUAL_SERVICE_ACTION,
+    )
+    action = db.scalar(existing_action)
+    if action is None:
+        # The event requires an action and a conversation for its existing audit chain.
+        # A separate conversation keeps manual records independent of assistant chat.
+        conversation = AssistantConversation()
+        try:
+            db.add(conversation)
+            db.flush()
+            action = AssistantAction(
+                conversation_id=conversation.id,
+                request_id=request_id,
+                confirmation_token_hash=action_hash,
+                action_type=MANUAL_SERVICE_ACTION,
+                status="executed",
+                arguments_json=arguments,
+            )
+            db.add(action)
+            db.flush()
+            result = service_record_service.register_event(
+                db, payload, conversation_id=conversation.id, assistant_action_id=action.id, commit=False,
+            )
+            action.result_json = {
+                "service_call_id": result.service_call.id,
+                "service_event_id": result.event.id,
+            }
+            db.commit()
+        except IntegrityError:
+            # A concurrent submission may have committed the same unique key.
+            db.rollback()
+            action = db.scalar(existing_action)
+            if action is None:
+                raise
+
+    service_id = action.result_json["service_call_id"]
+    if action.arguments_json != arguments:
+        return _manual_service_form(
+            request, db, csrf_token=expected_csrf, submission_id=submission_id,
+            values=values, existing_service_id=service_id, status_code=409,
+        )
+    return RedirectResponse(url=f"/web/services/{service_id}", status_code=status.HTTP_303_SEE_OTHER)
 
 
 @router.get("/web/services/{service_call_id}", name="web_service_detail")
@@ -74,8 +240,6 @@ def service_report_preview_page(
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except service_report_service.ServiceReportNotReady as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    import secrets
-
     return render_template(request, "service_report_preview.html", {
         "preview": preview,
         "fields": preview.fields,

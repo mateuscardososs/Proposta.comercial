@@ -48,7 +48,7 @@ def test_index_renders_dashboard_contract_and_danger_states(db):
         response = client_app.get("/")
 
     assert response.status_code == 200
-    assert "agenda priorizada" in response.text
+    assert 'href="/web/agenda"' in response.text
     assert "Hoje" in response.text
     assert 'aria-label="Resumo operacional do dia"' in response.text
     assert 'data-today-section="attention"' in response.text
@@ -73,4 +73,4 @@ def test_index_empty_state_is_clear_and_keeps_monthly_kpis():
 
     assert response.status_code == 200
     assert response.text.count("R$ 0,00") == 5
-    assert "Nenhuma pendência encontrada nesta janela" in response.text
+    assert "Nenhuma pendência atrasada ou com prazo de hoje." in response.text

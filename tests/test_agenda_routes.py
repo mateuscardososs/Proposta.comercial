@@ -17,20 +17,20 @@ from app.models import (
 from app.routers import pages
 
 
-def test_today_shows_no_time_as_free_until_availability_is_configured(db):
+def test_agenda_shows_no_time_as_free_until_availability_is_configured(db):
     db.add(Task(titulo="Tarefa sem agenda sintética", status="a_fazer"))
     db.commit()
 
     with TestClient(app) as client:
-        response = client.get("/")
+        response = client.get("/web/agenda")
 
     assert response.status_code == 200
     assert "Disponibilidade semanal ainda não configurada" in response.text
-    assert "nenhum horário foi presumido como livre" in response.text
+    assert "Nenhum horário foi presumido como livre" in response.text
     assert db.query(DailyScheduleSnapshot).count() == 0
 
 
-def test_today_renders_estimated_blocks_and_fixed_commitment_gaps_without_saving(db, monkeypatch):
+def test_agenda_renders_estimated_blocks_and_fixed_commitment_gaps_without_saving(db, monkeypatch):
     reference = datetime(2026, 10, 8, 0, 0, tzinfo=ZoneInfo("America/Recife"))
     monkeypatch.setattr(pages, "datetime", SimpleNamespace(now=lambda zone: reference.astimezone(zone)))
     today = reference.date()
@@ -52,7 +52,7 @@ def test_today_renders_estimated_blocks_and_fixed_commitment_gaps_without_saving
     db.commit()
 
     with TestClient(app) as client:
-        response = client.get("/")
+        response = client.get("/web/agenda")
 
     assert response.status_code == 200
     assert 'data-today-section="time-blocks"' in response.text
@@ -134,7 +134,7 @@ def test_task_form_exposes_editable_duration_estimate(db):
     assert db.query(Task).one().estimated_duration_minutes == 90
 
 
-def test_today_exposes_snapshot_version_history_without_mutating_it(db):
+def test_agenda_exposes_snapshot_version_history_without_mutating_it(db):
     today = datetime.now(ZoneInfo("America/Recife")).date()
     conversation = AssistantConversation()
     db.add(conversation)
@@ -161,7 +161,7 @@ def test_today_exposes_snapshot_version_history_without_mutating_it(db):
     db.commit()
 
     with TestClient(app) as client:
-        response = client.get("/")
+        response = client.get("/web/agenda")
 
     assert response.status_code == 200
     assert "Histórico de versões anteriores (1)" in response.text

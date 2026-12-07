@@ -1,0 +1,82 @@
+{% extends "base.html" %}
+
+{% block content %}
+<section class="page-header">
+  <div>
+    <h1 class="page-title">Novo serviço</h1>
+    <p class="page-subtitle">Registre a solicitação do cliente. A proposta pode ser criada depois.</p>
+  </div>
+</section>
+
+<section class="card service-intake" aria-label="Dados do chamado">
+  {% if existing_service_id %}
+    <p class="alert warning" role="alert">Este formulário já criou um chamado. Abra o registro salvo ou comece um novo cadastro.</p>
+    <div class="actions">
+      <a class="btn btn-primary" href="/web/services/{{ existing_service_id }}">Abrir chamado salvo</a>
+      <a class="btn btn-secondary" href="/web/services/new">Começar novo cadastro</a>
+    </div>
+  {% elif customers %}
+    {% if errors %}
+      <div class="alert danger" role="alert">
+        <strong>Confira os campos abaixo para salvar.</strong>
+        <ul>
+          {% for field, message in errors.items() %}<li><a class="text-link" href="#service-{{ field }}">{{ message }}</a></li>{% endfor %}
+        </ul>
+      </div>
+    {% endif %}
+    <form method="post" action="/web/services/new" class="service-intake-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="submission_id" value="{{ submission_id }}">
+      <div class="field">
+        <label for="service-client_id">Cliente</label>
+        <select id="service-client_id" name="client_id" required {% if errors.client_id %}aria-invalid="true" aria-describedby="service-client_id-error"{% endif %}>
+          <option value="">Selecione o cliente</option>
+          {% for customer in customers %}
+            <option value="{{ customer.id }}" {% if values.client_id == customer.id|string %}selected{% endif %}>{{ customer.razao_social }} · {{ customer.cnpj or ('Cadastro #' ~ customer.id) }}</option>
+          {% endfor %}
+        </select>
+        {% if errors.client_id %}<p class="field-error" id="service-client_id-error">{{ errors.client_id }}</p>{% endif %}
+      </div>
+      <div class="field">
+        <label for="service-summary">Título do chamado</label>
+        <input id="service-summary" name="summary" value="{{ values.summary }}" maxlength="500" required {% if errors.summary %}aria-invalid="true" aria-describedby="service-summary-error"{% endif %}>
+        {% if errors.summary %}<p class="field-error" id="service-summary-error">{{ errors.summary }}</p>{% endif %}
+      </div>
+      <div class="form-grid-2">
+        <div class="field">
+          <label for="service-equipment">Equipamento (opcional)</label>
+          <input id="service-equipment" name="equipment" value="{{ values.equipment }}" maxlength="255" {% if errors.equipment %}aria-invalid="true" aria-describedby="service-equipment-error"{% endif %}>
+          {% if errors.equipment %}<p class="field-error" id="service-equipment-error">{{ errors.equipment }}</p>{% endif %}
+        </div>
+        <div class="field">
+          <label for="service-occurred_on">Data da solicitação</label>
+          <input id="service-occurred_on" name="occurred_on" type="date" value="{{ values.occurred_on }}" required {% if errors.occurred_on %}aria-invalid="true" aria-describedby="service-occurred_on-error"{% endif %}>
+          {% if errors.occurred_on %}<p class="field-error" id="service-occurred_on-error">{{ errors.occurred_on }}</p>{% endif %}
+        </div>
+      </div>
+      <div class="field">
+        <label for="service-description">Descrição da solicitação</label>
+        <textarea id="service-description" name="description" maxlength="4000" rows="4" required {% if errors.description %}aria-invalid="true" aria-describedby="service-description-error"{% endif %}>{{ values.description }}</textarea>
+        {% if errors.description %}<p class="field-error" id="service-description-error">{{ errors.description }}</p>{% endif %}
+      </div>
+      <div>
+        <label class="service-confirmation" for="service-confirm">
+          <input id="service-confirm" name="confirm" value="yes" type="checkbox" required {% if errors.confirm %}aria-invalid="true" aria-describedby="service-confirm-error"{% endif %}>
+          <span>Confirme os dados do chamado antes de salvar.</span>
+        </label>
+        {% if errors.confirm %}<p class="field-error" id="service-confirm-error">{{ errors.confirm }}</p>{% endif %}
+      </div>
+      <div class="actions">
+        <button class="btn btn-primary" type="submit">Salvar serviço</button>
+        <a class="btn btn-ghost" href="/web/services">Cancelar</a>
+      </div>
+    </form>
+  {% else %}
+    <p>Cadastre o cliente antes de abrir o chamado.</p>
+    <div class="actions">
+      <a class="btn btn-primary" href="/web/clients/new">Cadastrar cliente</a>
+      <a class="btn btn-ghost" href="/web/services">Voltar para serviços</a>
+    </div>
+  {% endif %}
+</section>
+{% endblock %}

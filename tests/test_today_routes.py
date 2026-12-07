@@ -1,11 +1,13 @@
+import re
 from datetime import datetime, timedelta
+from decimal import Decimal
 from zoneinfo import ZoneInfo
 
 from fastapi.testclient import TestClient
 
 from app.config import get_settings
 from app.main import app
-from app.models import EmailSyncState, InboxEmail, Task
+from app.models import Client, EmailSyncState, InboxEmail, Lancamento, ServiceCall, Task
 
 
 def test_today_is_home_and_shell_has_keyboard_navigation(db):
@@ -31,34 +33,61 @@ def test_today_is_home_and_shell_has_keyboard_navigation(db):
     )  # home has no redundant breadcrumb
 
 
-def test_today_page_renders_complete_synthetic_task_plan_without_fake_time_blocks(db):
-    today = datetime.now(ZoneInfo("America/Recife")).date()
+def test_today_limits_each_section_and_links_to_complete_lists(db):
+    today = datetime.now(ZoneInfo(get_settings().assistant_timezone)).date()
+    customer = Client(razao_social="Cliente sintético da agenda")
+    db.add(customer)
+    db.flush()
     db.add_all(
         [
-            Task(titulo="Tarefa atrasada sintética", status="a_fazer", prazo=today - timedelta(days=1), ordem=0),
-            Task(titulo="Tarefa de hoje sintética", status="em_andamento", prazo=today, ordem=0),
-            Task(titulo="Tarefa futura sintética", status="a_fazer", prazo=today + timedelta(days=2), ordem=0),
-            Task(titulo="Tarefa sem prazo sintética", status="a_fazer", ordem=0),
-            *[
-                Task(titulo=f"Tarefa aberta extra {index}", status="a_fazer", ordem=index)
-                for index in range(8)
-            ],
+            Task(titulo="Tarefa atrasada sintética", status="a_fazer", prazo=today - timedelta(days=1)),
+            Task(titulo="Tarefa futura sintética", status="a_fazer", prazo=today + timedelta(days=2)),
+            Task(titulo="Tarefa sem prazo sintética", status="a_fazer"),
+            *[Task(titulo=f"Tarefa do dia {index}", status="a_fazer", prazo=today, ordem=index)
+              for index in range(7)],
+            *[ServiceCall(client_id=customer.id, summary=f"Serviço da agenda {index}", opened_on=today)
+              for index in range(6)],
+            *[Lancamento(tipo="pagar" if index % 2 else "receber",
+                         descricao=f"Conta da agenda {index}", valor=Decimal("20.00"),
+                         data_vencimento=today + timedelta(days=index - 1))
+              for index in range(5)],
         ]
     )
     db.commit()
 
     with TestClient(app) as client:
-        response = client.get("/")
+        home = client.get("/")
+        agenda = client.get("/web/agenda")
 
-    assert response.status_code == 200
-    assert "Plano de tarefas para hoje" in response.text
-    assert "Tarefa atrasada sintética" in response.text
-    assert "Tarefa de hoje sintética" in response.text
-    assert "Tarefa futura sintética" in response.text
-    assert "Tarefa sem prazo sintética" in response.text
-    assert "Tarefa aberta extra 7" in response.text
-    assert "Sequência completa, com sugestão horária separada e somente de leitura" in response.text
-    assert "dependências formais" in response.text
+    assert home.status_code == 200
+    assert 'href="/web/services/new"' in home.text
+    assert 'href="/web/board/new"' in home.text
+    for key, total, links in (
+        ("attention", 9, ('href="/web/agenda#prioridades"',)),
+        ("agenda", 7, ('href="/web/board"',)),
+        ("services", 6, ('href="/web/services"',)),
+        ("finance", 5, ('href="/web/contas-a-pagar"', 'href="/web/contas-a-receber"')),
+    ):
+        card = home.text.split(f'data-today-section="{key}"', 1)[1].split("</section>", 1)[0]
+        assert re.search(fr">{total} no total<", card)
+        assert len(re.findall(r"<li[ >]", card)) == 3
+        for link in links:
+            assert link in card
+    assert "Tarefa do dia 6" not in home.text
+    assert "Tarefa futura sintética" not in home.text
+    assert "Tarefa sem prazo sintética" not in home.text
+    assert "Serviço da agenda 5" not in home.text
+    assert "Conta da agenda 4" not in home.text
+    assert "Sugestão de horários para hoje" not in home.text
+
+    assert agenda.status_code == 200
+    assert 'id="prioridades"' in agenda.text
+    assert "Conta da agenda 0" in agenda.text
+    assert "Tarefa do dia 6" in agenda.text
+    assert "Tarefa futura sintética" in agenda.text
+    assert "Tarefa sem prazo sintética" in agenda.text
+    assert "Sugestão de horários para hoje" in agenda.text
+    assert 'href="/web/agenda/config"' in agenda.text
 
 
 def test_messages_page_explains_sync_status_and_never_offers_email_mutations(db):

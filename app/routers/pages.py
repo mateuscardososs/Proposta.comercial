@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -33,7 +33,7 @@ from app.services import message_workbench_service as _message_workbench_service
 from app.services.daily_schedule_service import build_daily_schedule
 from app.services.email_review_service import ensure_email_action_draft
 from app.services.message_workbench_service import get_message_workbench
-from app.services.today_service import get_today_agenda
+from app.services.today_service import TodayAgenda, TodayItem, get_today_agenda
 
 router = APIRouter(tags=["pages"])
 settings = get_settings()
@@ -72,26 +72,23 @@ proposal_duplicate_submit = web_proposals.proposal_duplicate_submit
 proposal_revision_submit = web_proposals.proposal_revision_submit
 
 
-@router.get("/", name="web_index")
-def index(request: Request, db: Session = Depends(get_db)) -> object:
-    today = datetime.now(ZoneInfo(settings.assistant_timezone)).date()
-    summary = dashboard_service.get_dashboard_summary(db, today)
+def _today_and_priorities(db: Session, today: date) -> tuple[TodayAgenda, list[TodayItem]]:
     agenda = get_today_agenda(
         db,
         today=today,
         lookahead_days=settings.today_lookahead_days,
         timezone=settings.assistant_timezone,
     )
-    suggested_schedule = build_daily_schedule(
-        db,
-        today=today,
-        now=datetime.now(ZoneInfo(settings.assistant_timezone)),
-        timezone=settings.assistant_timezone,
-        task_plan=agenda.task_plan,
-    )
-    today_sections = {
-        "attention": [item for item in agenda.items if item.rank <= 1][:6],
-        "agenda": [item for item in agenda.items if item.source_type == "task"],
+    return agenda, [item for item in agenda.items if item.rank <= 1]
+
+
+@router.get("/", name="web_index")
+def index(request: Request, db: Session = Depends(get_db)) -> object:
+    today = datetime.now(ZoneInfo(settings.assistant_timezone)).date()
+    agenda, priorities = _today_and_priorities(db, today)
+    sections = {
+        "attention": priorities,
+        "agenda": [item for item in agenda.items if item.source_type == "task" and item.due_date == today],
         "services": [item for item in agenda.items if item.source_type == "service"],
         "finance": [item for item in agenda.items if item.source_type == "finance"],
     }
@@ -99,12 +96,36 @@ def index(request: Request, db: Session = Depends(get_db)) -> object:
         request,
         "index.html",
         {
-            "summary": summary,
+            "summary": dashboard_service.get_dashboard_summary(db, today),
             "agenda": agenda,
-            "suggested_schedule": suggested_schedule,
-            "today_sections": today_sections,
+            "today_counts": {section: len(items) for section, items in sections.items()},
+            "today_sections": {section: items[:3] for section, items in sections.items()},
             "full_width": True,
             "title": "Hoje",
+        },
+    )
+
+
+@router.get("/web/agenda", name="web_agenda")
+def daily_agenda(request: Request, db: Session = Depends(get_db)) -> object:
+    now = datetime.now(ZoneInfo(settings.assistant_timezone))
+    agenda, priorities = _today_and_priorities(db, now.date())
+    suggested_schedule = build_daily_schedule(
+        db,
+        today=agenda.today,
+        now=now,
+        timezone=settings.assistant_timezone,
+        task_plan=agenda.task_plan,
+    )
+    return render_template(
+        request,
+        "agenda.html",
+        {
+            "agenda": agenda,
+            "priorities": priorities,
+            "suggested_schedule": suggested_schedule,
+            "full_width": True,
+            "title": "Agenda",
         },
     )
 
