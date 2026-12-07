@@ -218,6 +218,11 @@ def move_lancamento(
     db: Session,
     lancamento_id: int,
     payload: LancamentoMove,
+    *,
+    commit: bool = True,
+    data_pagamento: date | None = None,
+    action: str = "explicit_status_confirmation",
+    observation: str = "",
 ) -> Lancamento:
     entry = get_lancamento(db, lancamento_id)
     if entry.arquivado_em is not None:
@@ -228,11 +233,12 @@ def move_lancamento(
         entry.data_pagamento = None
     elif entry.status != "pago":
         entry.status = "pago"
-        entry.data_pagamento = today()
+        entry.data_pagamento = data_pagamento or today()
     _record_transition(
-        db, entry, before, event_type="status_changed", action="explicit_status_confirmation"
+        db, entry, before, event_type="status_changed", action=action, observation=observation
     )
-    db.commit()
+    if commit:
+        db.commit()
     return get_lancamento(db, entry.id)
 
 
