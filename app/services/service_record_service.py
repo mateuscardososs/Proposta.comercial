@@ -71,6 +71,7 @@ def list_service_calls(
     query: ServiceCallQuery,
     *,
     unbounded: bool = False,
+    offset: int = 0,
 ) -> list[ServiceCall]:
     statement = select(ServiceCall).options(
         joinedload(ServiceCall.client),
@@ -101,7 +102,7 @@ def list_service_calls(
         )
     statement = statement.order_by(ServiceCall.opened_on.desc(), ServiceCall.id.desc())
     if not unbounded:
-        statement = statement.limit(query.limit)
+        statement = statement.limit(query.limit).offset(offset)
     return list(db.scalars(statement))
 
 

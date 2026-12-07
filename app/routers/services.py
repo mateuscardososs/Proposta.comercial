@@ -7,16 +7,16 @@ from datetime import datetime
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Depends, Form, HTTPException, Request, status
+from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request, status
 from fastapi.responses import FileResponse, RedirectResponse
 from pydantic import ValidationError
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.db import get_db
-from app.models import AssistantAction, AssistantConversation, Client
+from app.models import AssistantAction, AssistantConversation, Client, ServiceCall
 from app.routers.web_rendering import render_template
 from app.schemas import ServiceCallQuery, ServiceEventCreate, ServiceTechnicalReportFields
 from app.security.auth import _same_origin
@@ -24,13 +24,21 @@ from app.services import service_record_service, service_report_service
 
 router = APIRouter(tags=["services"])
 
+SERVICES_PAGE_SIZE = 50
 MANUAL_SERVICE_ACTION = "create_manual_service"
 FORM_SECURITY_ERROR = "Falha na validação de segurança da solicitação."
 
 
 @router.get("/web/services", name="web_services")
-def services_page(request: Request, db: Session = Depends(get_db)) -> object:
-    calls = service_record_service.list_service_calls(db, ServiceCallQuery(limit=50))
+def services_page(
+    request: Request, page: int = Query(default=1, ge=1), db: Session = Depends(get_db),
+) -> object:
+    total = db.scalar(select(func.count()).select_from(ServiceCall))
+    pages = max(1, (total + SERVICES_PAGE_SIZE - 1) // SERVICES_PAGE_SIZE)
+    page = min(page, pages)
+    calls = service_record_service.list_service_calls(
+        db, ServiceCallQuery(limit=SERVICES_PAGE_SIZE), offset=(page - 1) * SERVICES_PAGE_SIZE,
+    )
     service_rows = []
     pending_statuses = {"unknown", "pending", "waiting_customer"}
     for call in calls:
@@ -46,7 +54,13 @@ def services_page(request: Request, db: Session = Depends(get_db)) -> object:
     return render_template(
         request,
         "services.html",
-        {"calls": calls, "service_rows": service_rows, "full_width": True},
+        {
+            "service_rows": service_rows,
+            "total": total,
+            "page": page,
+            "pages": pages,
+            "full_width": True,
+        },
     )
 
 

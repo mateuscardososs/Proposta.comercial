@@ -605,10 +605,18 @@
 
 .comfort-ui .today-brief {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   align-items: start;
   gap: 16px;
   min-width: 0;
+}
+
+.comfort-ui .today-tasks {
+  grid-column: 1 / -1;
+}
+
+.comfort-ui .service-pagination {
+  margin-block-end: 16px;
 }
 
 .comfort-ui :is(.today-brief .card-head, .today-brief .actions) {
@@ -669,7 +677,17 @@
   border-color: var(--danger);
 }
 
-@media (max-width: 1050px) {
+@media (max-width: 1200px) {
+  .comfort-ui .today-brief {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .comfort-ui .today-tasks {
+    grid-column: auto;
+  }
+}
+
+@media (max-width: 768px) {
   .comfort-ui .today-brief {
     grid-template-columns: minmax(0, 1fr);
   }

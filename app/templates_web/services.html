@@ -11,7 +11,7 @@
   <h1 class="page-title">Serviços</h1>
   <p class="page-subtitle">Acompanhe a execucao tecnica e as etapas administrativas de cada chamado.</p>
   <span class="sr-only">Execucao tecnica. Situacao administrativa.</span>
-  <div class="meta-line"><span class="badge primary">{{ service_rows|length }} registros confirmados</span></div></div>
+  <div class="meta-line"><span class="badge primary">{{ total }} {{ "chamado" if total == 1 else "chamados" }}</span></div></div>
   <div class="actions"><a class="btn btn-primary" href="/web/services/new">Novo serviço</a></div>
 </section>
 
@@ -22,6 +22,13 @@
       <p class="card-subtitle">Os mais recentes aparecem primeiro.</p>
     </div>
   </div>
+  {% if pages > 1 %}
+    <nav class="actions service-pagination" aria-label="Páginas de serviços">
+      {% if page > 1 %}<a class="btn btn-secondary" href="?page={{ page - 1 }}" rel="prev">Anterior</a>{% endif %}
+      <span>Página {{ page }} de {{ pages }}</span>
+      {% if page < pages %}<a class="btn btn-secondary" href="?page={{ page + 1 }}" rel="next">Próxima</a>{% endif %}
+    </nav>
+  {% endif %}
   <div class="table-wrap">
     <table>
       <thead>

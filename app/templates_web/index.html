@@ -28,18 +28,6 @@
     {% endif %}
   </section>
 
-  <section class="card today-panel" data-today-section="agenda" aria-labelledby="today-tasks">
-    <div class="card-head">
-      <div><h2 class="card-title" id="today-tasks">Tarefas com prazo hoje</h2><p class="card-subtitle">{{ today_counts.agenda }} no total</p></div>
-      <a class="text-link" href="/web/board">Abrir quadro de tarefas</a>
-    </div>
-    {% if today_sections.agenda %}
-      {{ operational_items(today_sections.agenda) }}
-    {% else %}
-      <p class="muted">Nenhuma tarefa aberta com prazo de hoje.</p>
-    {% endif %}
-  </section>
-
   <section class="card today-panel" data-today-section="services" aria-labelledby="today-services">
     <div class="card-head">
       <div><h2 class="card-title" id="today-services">Serviços com pendências</h2><p class="card-subtitle">{{ today_counts.services }} no total</p></div>
@@ -64,6 +52,18 @@
       {{ operational_items(today_sections.finance) }}
     {% else %}
       <p class="muted">Nenhuma conta pendente até {{ agenda.through.strftime('%d/%m') }}.</p>
+    {% endif %}
+  </section>
+
+  <section class="card today-panel today-tasks" data-today-section="agenda" aria-labelledby="today-tasks">
+    <div class="card-head">
+      <div><h2 class="card-title" id="today-tasks">Tarefas com prazo hoje</h2><p class="card-subtitle">{{ today_counts.agenda }} no total</p></div>
+      <a class="text-link" href="/web/board">Abrir quadro de tarefas</a>
+    </div>
+    {% if today_sections.agenda %}
+      {{ operational_items(today_sections.agenda) }}
+    {% else %}
+      <p class="muted">Nenhuma tarefa aberta com prazo de hoje.</p>
     {% endif %}
   </section>
 </section>

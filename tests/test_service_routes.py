@@ -138,7 +138,38 @@ def test_service_list_shows_current_independent_states_and_detail_links(route_db
     assert 'href="/web/services" aria-label="Serviços" title="Serviços" aria-current="page" class="active"' in response.text
     assert 'href="/web/services/new"' in response.text
     assert "<form" not in response.text
-    assert len(selects) <= 3, f"Lista executou {len(selects)} SELECTs para seis chamados"
+    assert len(selects) <= 4, f"Lista executou {len(selects)} SELECTs para seis chamados"
+
+
+def test_service_list_pages_all_calls_with_stable_order_and_full_count(route_db):
+    customer = Client(razao_social="Cliente sintético com muitos chamados")
+    route_db.add(customer)
+    route_db.flush()
+    for index in range(54):
+        route_db.add(ServiceCall(
+            client_id=customer.id,
+            summary=f"Chamado de paginação {index:02d}",
+            opened_on=date(2026, 10, 1),
+        ))
+    route_db.commit()
+
+    with TestClient(app) as browser:
+        first = browser.get("/web/services")
+        second = browser.get("/web/services?page=2")
+        after_last = browser.get("/web/services?page=100")
+
+    assert first.status_code == second.status_code == after_last.status_code == 200
+    assert "54 chamados" in first.text
+    assert "54 chamados" in second.text
+    assert "Página 1 de 2" in first.text
+    assert "Página 2 de 2" in second.text
+    assert 'href="?page=2"' in first.text
+    assert 'href="?page=1"' in second.text
+    assert re.findall(r"Chamado de paginação (\d+)", first.text) == [
+        f"{index:02d}" for index in range(53, 3, -1)
+    ]
+    assert re.findall(r"Chamado de paginação (\d+)", second.text) == ["03", "02", "01", "00"]
+    assert re.findall(r"Chamado de paginação (\d+)", after_last.text) == ["03", "02", "01", "00"]
 
 
 def test_service_detail_shows_projection_original_correction_and_transition_history(
