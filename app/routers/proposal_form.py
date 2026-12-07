@@ -5,7 +5,7 @@ from decimal import Decimal
 
 from starlette.datastructures import FormData
 
-from app.models import Proposal
+from app.models import Proposal, ServiceCall
 from app.schemas import ProposalCreate, ProposalItemCreate, ScheduleItemCreate
 from app.utils.formatters import decimal_from_str
 
@@ -83,6 +83,16 @@ def prefill_from_last(last: Proposal, fallback: dict[str, object]) -> dict[str, 
         }
     )
     return prefill
+
+
+
+def prefill_from_service_call(call: ServiceCall, form_data: dict[str, object]) -> dict[str, object]:
+    return {
+        **form_data,
+        "client_id": str(call.client_id),
+        "objeto_tipo": "outro",
+        "objeto_texto": call.summary.strip()[:255],
+    }
 
 
 def parse_proposal_form(form: FormData, *, client_id: int, user_id: int) -> ProposalCreate:

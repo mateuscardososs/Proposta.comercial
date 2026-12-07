@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session, joinedload
 
 from app.config import get_settings
 from app.db import get_db
-from app.models import Client, Proposal, User
+from app.models import Client, Proposal, ServiceCall, User
 from app.routers import proposal_form
 from app.routers.web_rendering import render_template
 from app.schemas import TaskCreate
@@ -31,11 +31,14 @@ def _build_new_proposal_redirect_url(
     request: Request,
     warning: str,
     revision_from: int | None = None,
+    service_call_id: int | None = None,
 ) -> str:
     base = str(request.url_for("web_proposal_new"))
     params = [f"warning={quote_plus(warning)}"]
     if revision_from:
         params.append(f"revision_from={revision_from}")
+    if service_call_id and not revision_from:
+        params.append(f"service_call_id={service_call_id}")
     return f"{base}?{'&'.join(params)}"
 
 
@@ -69,6 +72,12 @@ def import_proposals_page(request: Request, db: Session = Depends(get_db)) -> ob
     )
 
 
+def _get_proposal_service_source(db: Session, service_call_id: int) -> ServiceCall | None:
+    if 0 < service_call_id <= 2_147_483_647:
+        return db.get(ServiceCall, service_call_id)
+    return None
+
+
 @router.get("/web/proposals/new", name="web_proposal_new")
 def proposal_new_page(
     request: Request,
@@ -77,6 +86,7 @@ def proposal_new_page(
     revision_from: int | None = None,
     warning: str | None = None,
     db: Session = Depends(get_db),
+    service_call_id: int | None = None,
 ) -> object:
     clients = db.query(Client).order_by(Client.razao_social.asc()).all()
     users = db.query(User).filter(User.ativo.is_(True)).order_by(User.nome.asc()).all()
@@ -85,6 +95,16 @@ def proposal_new_page(
     create_mode = "new"
     base_proposal_id = ""
     revision_source = None
+    service_source = None
+
+    if service_call_id is not None and revision_from is None:
+        service_source = _get_proposal_service_source(db, service_call_id)
+        if service_source is None or (client_id is not None and client_id != service_source.client_id):
+            warning = "Confira o chamado de origem e o cliente antes de preencher a proposta."
+            service_source = None
+            client_id = None
+        else:
+            client_id = service_source.client_id
 
     if users:
         form_data["user_id"] = str(users[0].id)
@@ -107,6 +127,11 @@ def proposal_new_page(
         else:
             warning = "Nenhuma proposta anterior encontrada para este cliente."
 
+    if service_source is not None:
+        form_data = proposal_form.prefill_from_service_call(service_source, form_data)
+        source_notice = f"Chamado #{service_source.id} usado como origem. Revise o objeto, os preços e as condições."
+        warning = f"{warning} {source_notice}" if warning else source_notice
+
     return render_template(
         request,
         "proposal_form.html",
@@ -118,6 +143,7 @@ def proposal_new_page(
             "create_mode": create_mode,
             "base_proposal_id": base_proposal_id,
             "revision_source": revision_source,
+            "service_source": service_source,
         },
     )
 
@@ -128,6 +154,16 @@ async def proposal_new_submit(request: Request, db: Session = Depends(get_db)) -
     mode = str(form.get("mode", "new")).strip().lower()
     if mode not in {"new", "revision"}:
         mode = "new"
+    service_call_id = None
+    raw_source = form.get("service_call_id")
+    if mode == "new" and raw_source:
+        try:
+            service_call_id = _required_positive_int(raw_source, "Chamado")
+        except ValueError as exc:
+            return RedirectResponse(
+                url=_build_new_proposal_redirect_url(request, warning=str(exc)),
+                status_code=status.HTTP_303_SEE_OTHER,
+            )
     revision_from_raw = str(form.get("base_proposal_id", "")).strip()
     base_proposal_id: int | None = None
     if mode == "revision":
@@ -145,10 +181,17 @@ async def proposal_new_submit(request: Request, db: Session = Depends(get_db)) -
 
     try:
         client_id = _required_positive_int(form.get("client_id"), "Cliente")
+        if service_call_id is not None:
+            service_source = _get_proposal_service_source(db, service_call_id)
+            if service_source is None or service_source.client_id != client_id:
+                service_call_id = None
+                raise ValueError("Confira o chamado de origem e o cliente antes de gerar a proposta.")
         user_id = _required_positive_int(form.get("user_id"), "Responsavel")
     except ValueError as exc:
         return RedirectResponse(
-            url=_build_new_proposal_redirect_url(request, warning=str(exc), revision_from=base_proposal_id),
+            url=_build_new_proposal_redirect_url(
+                request, warning=str(exc), revision_from=base_proposal_id, service_call_id=service_call_id,
+            ),
             status_code=status.HTTP_303_SEE_OTHER,
         )
 
@@ -156,7 +199,9 @@ async def proposal_new_submit(request: Request, db: Session = Depends(get_db)) -
         payload = proposal_form.parse_proposal_form(form, client_id=client_id, user_id=user_id)
     except ValueError as exc:
         return RedirectResponse(
-            url=_build_new_proposal_redirect_url(request, warning=str(exc), revision_from=base_proposal_id),
+            url=_build_new_proposal_redirect_url(
+                request, warning=str(exc), revision_from=base_proposal_id, service_call_id=service_call_id,
+            ),
             status_code=status.HTTP_303_SEE_OTHER,
         )
 
@@ -182,7 +227,9 @@ async def proposal_new_submit(request: Request, db: Session = Depends(get_db)) -
             board_service.create_task(db, task_payload)
     except (ValueError, FileNotFoundError) as exc:
         return RedirectResponse(
-            url=_build_new_proposal_redirect_url(request, warning=str(exc), revision_from=base_proposal_id),
+            url=_build_new_proposal_redirect_url(
+                request, warning=str(exc), revision_from=base_proposal_id, service_call_id=service_call_id,
+            ),
             status_code=status.HTTP_303_SEE_OTHER,
         )
 
