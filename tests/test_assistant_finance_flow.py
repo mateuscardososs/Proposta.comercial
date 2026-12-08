@@ -753,20 +753,21 @@ def test_receivable_history_includes_archived_payments_and_respects_account_type
 
 
 @pytest.mark.parametrize(
-    "question", ["Quanto devo hoje?", "Quais são as minhas dívidas hoje?"]
+    "question",
+    ["Quanto devo hoje?", "Quais são as minhas dívidas hoje?", "Qual valor devo hoje?"],
 )
 def test_debt_question_reads_only_outstanding_payables(db, question):
     payment = ledger_entry(db, "pagar", 75)
     ledger_entry(db, "receber", 215)
     ledger_entry(db, "pagar", 100, paid=NOW.date())
-    service = new_service(db, {"tool": "responder_conversa", "message": "R$ 500,00."})
+    service = new_service(db, {"tool": "responder_conversa", "message": "São 500,00."})
     reply = service.handle_message(message=question, request_id="debt-read")
     assert "A pagar: R$ 75,00" in reply.message and f"#{payment.id} •" in reply.message
     assert "500" not in reply.message and "215" not in reply.message
     assert db.query(AssistantAction).count() == 0
 
 
-@pytest.mark.parametrize("text", ["R$ 500,00.", "500 reais.", "500,00."])
+@pytest.mark.parametrize("text", ["R$ 500,00.", "500 reais.", "500,00.", "São 500,00."])
 def test_bare_currency_without_a_source_is_never_published(db, text):
     reply = new_service(
         db, {"tool": "responder_conversa", "message": text}
@@ -779,6 +780,10 @@ def test_bare_currency_without_a_source_is_never_published(db, text):
     [
         ("Caso o depósito chegue, dê baixa na conta #{id} hoje", "hoje"),
         ("Dê baixa na conta #{id} hoje assim que o depósito chegar", "hoje"),
+        (
+            "Dê baixa na conta #{id} hoje somente mediante confirmação do depósito",
+            "hoje",
+        ),
         ("Talvez eu tenha recebido: dê baixa na conta #{id} hoje", "hoje"),
         ("Paguei a conta #{id} ontem ou hoje", "hoje"),
         ("Paguei a conta #{id} em 06/12/2026 ou 07/12/2026", "07/12/2026"),
@@ -831,6 +836,7 @@ def test_ambiguous_corrected_settlement_date_cannot_be_chosen_by_model(db):
         ("no valor de 5 por cento da proposta", "5"),
         ("de aproximadamente R$ 300", "300"),
         ("de até R$ 300", "300"),
+        ("de no máximo R$ 300", "300"),
     ],
 )
 def test_nonexact_prices_require_final_amount(db, amount, chosen):
@@ -889,3 +895,43 @@ def test_after_range_only_final_price_is_needed_for_new_preview(db):
         message="350", request_id="final-price", conversation_id=first.conversation_id
     )
     assert exact.kind == "confirmation" and "R$ 350,00" in exact.message
+
+
+@pytest.mark.parametrize(
+    ("utterance", "provider_date", "expected"),
+    [
+        (
+            "Paguei a conta #{id} na segunda-feira passada",
+            "segunda-feira passada",
+            "30/11/2026",
+        ),
+        ("Favor dar baixa na conta #{id} hoje", "hoje", "07/12/2026"),
+    ],
+)
+def test_settlement_affirmative_command_uses_unambiguous_date(
+    db, utterance, provider_date, expected
+):
+    entry = ledger_entry(db)
+    service = new_service(
+        db, {"tool": "registrar_recebimento_pagamento", "data_pagamento": provider_date}
+    )
+    reply = service.handle_message(
+        message=utterance.format(id=entry.id), request_id="clear-payment"
+    )
+    assert reply.kind == "confirmation" and reply.confirmation_token
+    assert expected in reply.message
+    assert db.get(Lancamento, entry.id).status == "pendente"
+
+
+def test_quantity_range_does_not_hide_explicit_price(db):
+    service = new_service(db, PAYABLE | {"valor": "300"})
+    preview = service.handle_message(
+        message=(
+            "Crie uma conta a pagar de R$ 300 para Oficina Alfa "
+            "pelo frete de 3 a 4 caixas, vence amanhã"
+        ),
+        request_id="price-and-quantity",
+    )
+    assert preview.kind == "confirmation" and preview.confirmation_token
+    assert "R$ 300,00" in preview.message
+    assert db.query(Lancamento).count() == 0

@@ -9,7 +9,7 @@ from decimal import Decimal
 from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
-from app.assistant.dates import normalize_text, resolve_date_expression
+from app.assistant.dates import WEEKDAYS, normalize_text, resolve_date_expression
 from app.assistant.entity_resolution import AssistantEntityResolver
 from app.assistant.intent_routing import asks_about_own_debt
 from app.models import Client, Lancamento, Proposal
@@ -79,14 +79,20 @@ _MONEY_NUMBER = r"(?:\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d+(?:[.,]\d{1,2})?)"
 
 
 def _ground_amount(text, *, answering_price=False):
-    numeric_term = rf"(?:r\$\s*)?{_MONEY_NUMBER}(?:\s*(?:reais|real))?"
+    number_term = rf"{_MONEY_NUMBER}(?!\w|[.,/]\d)"
+    marked = rf"(?:r\$\s*{number_term}|{number_term}\s+(?:reais|real)\b)"
+    numeric_term = rf"(?:{marked}|{number_term})"
+    value_label = r"\b(?:valor|preco|custo)(?:\s+(?:total|final|de|e|para))*\s*[:=]?\s*"
+    separator = r"(?:\s+(?:a|ate|ou)\s+|\s*[-–—]\s*)"
+    # Currency and value labels distinguish price ranges from quantities.
     if re.search(
         r"\d\s*(?:%|por cento\b)|"
-        rf"\bentre\s+{numeric_term}\s+e\s+{numeric_term}|"
-        rf"{numeric_term}\s+(?:a|ate|ou)\s+{numeric_term}|"
-        rf"{numeric_term}\s*[–—]\s*{numeric_term}|"
-        rf"(?:r\$\s*{_MONEY_NUMBER}|{numeric_term}\s+)-\s*{numeric_term}|"
-        rf"\b(?:cerca de|aproximadamente|em torno de|ate|pelo menos|no minimo|a partir de)\s+{numeric_term}",
+        rf"\bentre\s+(?:{marked}\s+e\s+{numeric_term}|{numeric_term}\s+e\s+{marked})|"
+        rf"{marked}{separator}{numeric_term}|{numeric_term}{separator}{marked}|"
+        rf"{value_label}(?:entre\s+{numeric_term}\s+e\s+{numeric_term}|"
+        rf"{numeric_term}{separator}{numeric_term})|"
+        r"\b(?:cerca de|aproximadamente|em torno de|ate|pelo menos|no minimo|no maximo|"
+        rf"a partir de|menos de|mais de|inferior a|superior a)\s+{marked}",
         text,
     ):
         raise FinanceClarification("Informe o valor final exato em reais.")
@@ -101,8 +107,7 @@ def _ground_amount(text, *, answering_price=False):
     amounts = re.findall(r"r\$\s*" + number, text)
     amounts += re.findall(r"(?<![\w#.,/-])" + number + r"\s+(?:real|reais)\b", text)
     amounts += re.findall(
-        r"\b(?:valor|preco|custo)(?:\s+(?:total|de|e|para))*\s*[:=]?\s*"
-        + number
+        value_label + number
         + r"(?!\s+(?:caixas?|unidades?|itens|dias?)\b)",
         text,
     )
@@ -449,10 +454,12 @@ class FinanceAdapter:
     def _settlement_date(self, text, previous):
         # Only the user's evidence can select the effective date. The provider
         # may silently choose one alternative from an ambiguous utterance.
+        weekday = "(?:" + "|".join(WEEKDAYS) + ")(?:-feira)?"
         expressions = re.findall(
             r"\b(?:depois de amanha|hoje|amanha|ontem|no dia seguinte|"
             r"(?:em|daqui a) \d{1,3} dias?|(?:esta|nesta) semana|ate o fim da semana|"
-            r"(?:(?:proxima|nesta) )?(?:segunda|terca|quarta|quinta|sexta|sabado|domingo)(?:-feira)?|"
+            rf"(?:ultim[oa]\s+{weekday}|{weekday}\s+passad[oa]|"
+            rf"(?:(?:proxim[oa]|nest[ae])\s+)?{weekday})|"
             r"\d{4}-\d{2}-\d{2}|\d{1,2}/\d{1,2}(?:/\d{2,4})?)\b",
             text,
         )

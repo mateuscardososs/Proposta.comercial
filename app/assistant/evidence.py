@@ -172,9 +172,14 @@ def validate_execution_claims(
     amounts = re.findall(
         r"r\$\s*\d+(?:[.,]\d+)*|\b\d+(?:[.,]\d+)*\s+(?:reais|real)\b", normalized
     )
-    bare_amount = re.fullmatch(r"[\s*]*(\d[\d.]*,\d{2})[\s*.!]*", normalized)
-    if bare_amount:
-        amounts.append(bare_amount[1])
+    # A short answer may omit the currency while still asserting an amount.
+    amounts.extend(
+        re.findall(
+            r"(?:^|[.!?]\s+|\n)[\s*]*(?:(?:sao|e|totalizam?|valor(?: total)?[: ])\s*)?"
+            r"[\s*]*(\d[\d.]*,\d{2})(?=[\s*]*(?:[.!?](?!\d)|$))",
+            normalized,
+        )
+    )
     if amounts:
         source = historical_money_source if allow_historical_email_claim else ""
         if email_result and email_result.state in {"success", "partial", "stale"}:

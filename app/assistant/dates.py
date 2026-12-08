@@ -39,11 +39,23 @@ def resolve_date_expression(value: str | None, *, today: date) -> date | None:
     if days_match:
         return today + timedelta(days=int(days_match.group(1)))
 
-    weekday_match = re.fullmatch(r"(?:(proxima|nesta)\s+)?(segunda|terca|quarta|quinta|sexta|sabado|domingo)(?:-feira)?", normalized)
+    weekday = "|".join(WEEKDAYS)
+    past_weekday = re.fullmatch(
+        rf"(?:ultim[oa]\s+({weekday})(?:-feira)?|({weekday})(?:-feira)?\s+passad[oa])",
+        normalized,
+    )
+    if past_weekday:
+        weekday_name = past_weekday[1] or past_weekday[2]
+        delta = (today.weekday() - WEEKDAYS[weekday_name]) % 7
+        return today - timedelta(days=delta or 7)
+
+    weekday_match = re.fullmatch(
+        rf"(?:(proxim[oa]|nest[ae])\s+)?({weekday})(?:-feira)?", normalized
+    )
     if weekday_match:
         qualifier, weekday_name = weekday_match.groups()
         delta = (WEEKDAYS[weekday_name] - today.weekday()) % 7
-        if qualifier == "proxima" and delta == 0:
+        if qualifier in {"proxima", "proximo"} and delta == 0:
             delta = 7
         return today + timedelta(days=delta)
 
