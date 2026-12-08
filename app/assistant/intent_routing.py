@@ -401,8 +401,16 @@ def message_mentions_date(message: str) -> bool:
     )
 
 
-def financial_subject(message: str) -> bool:
+def asks_about_own_debt(message: str) -> bool:
     return bool(re.search(
+        r"\bquanto (?:eu |nos |a empresa )?(?:devo|devemos|estou devendo|estamos devendo)\b|"
+        r"\b(?:minhas?|nossas?) dividas?\b|\bsaldo devedor\b",
+        normalize_text(message),
+    ))
+
+
+def financial_subject(message: str) -> bool:
+    return asks_about_own_debt(message) or bool(re.search(
         r"\b(?:financeir\w*|lancamentos?|contas? (?:a |para )?(?:pagar|receber|pagas?|recebidas?|"
         r"pendentes?|atrasadas?|em aberto|que vencem|vencendo)|contas? (?:vencem|vence)|(?:esta|essa) conta|conta\s+#?\d+|"
         r"(?:tenho|temos|tem) (?:a|para) (?:pagar|receber)|saldo(?:s)?|cliente pagou|pagamentos?|recebimentos?|cobrancas?|dar baixa|de baixa|baixar|baixe|paguei|recebi|boletos?)\b",
@@ -425,7 +433,9 @@ def financial_intent_allows(tool: str, message: str, *, pending: bool) -> bool:
         return False
     if tool != "consultar_financeiro" and (
         "?" in text or re.search(
-            r"\b(?:nao|nunca|jamais|sem (?:criar|registrar|baixar|dar baixa|corrigir)|se|sera que|quem|quais?|quanto\w*|quando|como|"
+            r"\b(?:nao|nunca|jamais|sem (?:criar|registrar|baixar|dar baixa|corrigir)|se|caso|assim que|logo que|desde que|contanto que|dependendo|"
+            r"apos|depois que|depois de (?!amanha\b)\w+|ao receber|ao chegar|talvez|possivelmente|"
+            r"seja possivel|tomara que|sera que|quem|quais?|quanto\w*|quando|como|"
             r"saber|verificar|verifique|consult\w*|confira|mostre|liste)\b", text
         )
     ):
@@ -444,7 +454,13 @@ def financial_intent_allows(tool: str, message: str, *, pending: bool) -> bool:
     if tool == "consultar_financeiro":
         return bool(re.search(r"\b(?:quais?|quanto|quantas?|o que|tem|tenho|ver|veja|exiba|consult\w*|mostr\w*|list\w*|resum\w*|venc\w*)\b", text))
     if tool == "registrar_recebimento_pagamento":
-        return bool(re.search(r"\b(?:baix[ae]|baixar|paguei|recebi|cliente pagou|(?:registr\w*|marque|marcar|anot\w*|confir\w*|lanc\w*)\b.{0,80}\b(?:recebimento|pagamento|pag[oa]|recebid[oa]))\b", text))
+        return bool(re.match(
+            r"^(?:por favor[, ]+)?(?:(?:hoje|ontem)[, ]+)?"
+            r"(?:(?:eu )?(?:paguei|recebi)|(?:nos )?(?:pagamos|recebemos)|(?:o )?cliente pagou|"
+            r"(?:de |dar |registre (?:a )?)?baixa|baixe|baixar|"
+            r"(?:registr\w*|marque|marcar|anot\w*|confir\w*|lanc\w*)\b.{0,80}"
+            r"\b(?:recebimento|pagamento|pag[oa]|recebid[oa]))\b", text
+        ))
     if tool == "preparar_lancamento":
         return bool(re.search(r"\b(?:prepar\w*|crie|cria[r]?|cadastr\w*|registr\w*|lance|lancar|anot\w*|adicion\w*|inclua|incluir)\b", text))
     return False

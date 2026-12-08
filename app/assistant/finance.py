@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from app.assistant.dates import normalize_text, resolve_date_expression
 from app.assistant.entity_resolution import AssistantEntityResolver
+from app.assistant.intent_routing import asks_about_own_debt
 from app.models import Client, Lancamento, Proposal
 from app.schemas import LancamentoCreate, LancamentoMove
 from app.services import lancamento_service
@@ -78,6 +79,17 @@ _MONEY_NUMBER = r"(?:\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d+(?:[.,]\d{1,2})?)"
 
 
 def _ground_amount(text, *, answering_price=False):
+    numeric_term = rf"(?:r\$\s*)?{_MONEY_NUMBER}(?:\s*(?:reais|real))?"
+    if re.search(
+        r"\d\s*(?:%|por cento\b)|"
+        rf"\bentre\s+{numeric_term}\s+e\s+{numeric_term}|"
+        rf"{numeric_term}\s+(?:a|ate|ou)\s+{numeric_term}|"
+        rf"{numeric_term}\s*[–—]\s*{numeric_term}|"
+        rf"(?:r\$\s*{_MONEY_NUMBER}|{numeric_term}\s+)-\s*{numeric_term}|"
+        rf"\b(?:cerca de|aproximadamente|em torno de|ate|pelo menos|no minimo|a partir de)\s+{numeric_term}",
+        text,
+    ):
+        raise FinanceClarification("Informe o valor final exato em reais.")
     magnitude = r"\d[\d.,]*\s*(?:mil|milhao|milhoes|bilhao|bilhoes)\b"
     if re.search(
         r"(?:r\$\s*|" + r"\b(?:valor|preco|custo)\b.{0,16})" + magnitude, text
@@ -192,7 +204,8 @@ class FinanceAdapter:
 
     def query(self, command, text, context):
         text = normalize_text(text)
-        tipo = _tipo(text)
+        debt_query = asks_about_own_debt(text)
+        tipo = "pagar" if debt_query else _tipo(text)
         periodo = _query_filter(
             text,
             {
@@ -223,8 +236,8 @@ class FinanceAdapter:
             text,
         ):
             status = "pago"
-        if not status and re.search(
-            r"\b(?:a|para) (?:pagar|receber)\b|\b(?:devo|devemos|saldo devedor)\b", text
+        if not status and (
+            debt_query or re.search(r"\b(?:a|para) (?:pagar|receber)\b", text)
         ):
             status = "pendente"
         paid_history = status == "pago"
@@ -348,14 +361,6 @@ class FinanceAdapter:
                 for field in ("tipo", "descricao", "contraparte", "data_vencimento")
             )
         )
-        amount = _ground_amount(text, answering_price=only_price_missing)
-        if amount:
-            draft["valor"] = amount
-        elif previous and (
-            getattr(command, "valor", None)
-            or re.search(r"\b(?:valor|preco)\b|r\$", text)
-        ):
-            draft.pop("valor", None)
         if getattr(command, "vencimento", None):
             draft["data_vencimento"] = self._date(command.vencimento, text)
         elif previous and re.search(
@@ -383,6 +388,18 @@ class FinanceAdapter:
             draft.pop("client_id", None)
         if getattr(context, "proposal_id", None):
             draft["proposal_id"] = context.proposal_id
+        try:
+            amount = _ground_amount(text, answering_price=only_price_missing)
+        except FinanceClarification as exc:
+            draft.pop("valor", None)
+            raise FinanceClarification(str(exc), draft) from exc
+        if amount:
+            draft["valor"] = amount
+        elif previous and (
+            getattr(command, "valor", None)
+            or re.search(r"\b(?:valor|preco)\b|r\$", text)
+        ):
+            draft.pop("valor", None)
         labels = {
             "tipo": "se é a pagar ou a receber",
             "descricao": "a descrição",
@@ -429,6 +446,25 @@ class FinanceAdapter:
                 "Confira o valor, as datas e a descrição do lançamento."
             ) from None
 
+    def _settlement_date(self, text, previous):
+        # Only the user's evidence can select the effective date. The provider
+        # may silently choose one alternative from an ambiguous utterance.
+        expressions = re.findall(
+            r"\b(?:depois de amanha|hoje|amanha|ontem|no dia seguinte|"
+            r"(?:em|daqui a) \d{1,3} dias?|(?:esta|nesta) semana|ate o fim da semana|"
+            r"(?:(?:proxima|nesta) )?(?:segunda|terca|quarta|quinta|sexta|sabado|domingo)(?:-feira)?|"
+            r"\d{4}-\d{2}-\d{2}|\d{1,2}/\d{1,2}(?:/\d{2,4})?)\b",
+            text,
+        )
+        date_conflict = re.search(
+            r"\b(?:ou|talvez|venceu|vence|vencimento|vencia)\b", text
+        )
+        if len(expressions) == 1 and not date_conflict:
+            return self._date(expressions[0], text)
+        if expressions or re.search(r"\b(data|dia|semana|mes)\b", text):
+            return None
+        return previous.get("data_pagamento")
+
     def _settle(self, command, text, context, previous):
         wanted = getattr(command, "lancamento_id", None)
         explicit = _ids(text)
@@ -459,24 +495,7 @@ class FinanceAdapter:
             party = party or previous.get("contraparte")
             kind = kind or previous.get("tipo")
             amount = amount or previous.get("valor")
-        supplied = getattr(command, "data_pagamento", None)
-        if supplied:
-            day = self._date(supplied, text)
-        else:
-            # A correction that mentions a date must never inherit the old day.
-            days = re.findall(
-                r"\b(?:depois de amanha|hoje|amanha|ontem|\d{4}-\d{2}-\d{2}|\d{1,2}/\d{1,2}/\d{2,4})\b",
-                text,
-            )
-            if len(days) == 1:
-                day = self._date(days[0], text)
-            elif days or re.search(
-                r"\b(data|dia|semana|mes|segunda|terca|quarta|quinta|sexta|sabado|domingo)\b",
-                text,
-            ):
-                day = None
-            else:
-                day = previous.get("data_pagamento")
+        day = self._settlement_date(text, previous)
         selection = dict(
             action_type="settle_lancamento",
             lancamento_id=wanted,

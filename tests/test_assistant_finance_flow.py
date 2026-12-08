@@ -750,3 +750,142 @@ def test_receivable_history_includes_archived_payments_and_respects_account_type
         and "Recebido: R$ 120,00" in reply.message
     )
     assert f"#{payable.id} •" not in reply.message
+
+
+@pytest.mark.parametrize(
+    "question", ["Quanto devo hoje?", "Quais são as minhas dívidas hoje?"]
+)
+def test_debt_question_reads_only_outstanding_payables(db, question):
+    payment = ledger_entry(db, "pagar", 75)
+    ledger_entry(db, "receber", 215)
+    ledger_entry(db, "pagar", 100, paid=NOW.date())
+    service = new_service(db, {"tool": "responder_conversa", "message": "R$ 500,00."})
+    reply = service.handle_message(message=question, request_id="debt-read")
+    assert "A pagar: R$ 75,00" in reply.message and f"#{payment.id} •" in reply.message
+    assert "500" not in reply.message and "215" not in reply.message
+    assert db.query(AssistantAction).count() == 0
+
+
+@pytest.mark.parametrize("text", ["R$ 500,00.", "500 reais.", "500,00."])
+def test_bare_currency_without_a_source_is_never_published(db, text):
+    reply = new_service(
+        db, {"tool": "responder_conversa", "message": text}
+    ).handle_message(message="E então?", request_id="amount-without-evidence")
+    assert reply.message != text and not reply.confirmation_token
+
+
+@pytest.mark.parametrize(
+    ("text", "day"),
+    [
+        ("Caso o depósito chegue, dê baixa na conta #{id} hoje", "hoje"),
+        ("Dê baixa na conta #{id} hoje assim que o depósito chegar", "hoje"),
+        ("Talvez eu tenha recebido: dê baixa na conta #{id} hoje", "hoje"),
+        ("Paguei a conta #{id} ontem ou hoje", "hoje"),
+        ("Paguei a conta #{id} em 06/12/2026 ou 07/12/2026", "07/12/2026"),
+        ("Paguei a conta #{id} na sexta ou hoje", "hoje"),
+    ],
+)
+def test_conditional_or_ambiguous_settlement_never_issues_token(db, text, day):
+    entry = ledger_entry(db)
+    service = new_service(
+        db, {"tool": "registrar_recebimento_pagamento", "data_pagamento": day}
+    )
+    reply = service.handle_message(
+        message=text.format(id=entry.id), request_id="possible-payment"
+    )
+    assert reply.kind == "clarification" and not reply.confirmation_token
+    assert db.get(Lancamento, entry.id).status == "pendente"
+
+
+def test_ambiguous_corrected_settlement_date_cannot_be_chosen_by_model(db):
+    entry = ledger_entry(db)
+    service = new_service(
+        db,
+        {"tool": "registrar_recebimento_pagamento", "data_pagamento": "hoje"},
+        {"tool": "corrigir_lancamento", "data_pagamento": "ontem"},
+        {"tool": "corrigir_lancamento", "data_pagamento": "ontem"},
+    )
+    first = service.handle_message(
+        message=f"Paguei a conta #{entry.id} hoje", request_id="settle"
+    )
+    reply = service.handle_message(
+        message="Corrija a data para ontem ou hoje",
+        request_id="two-dates",
+        conversation_id=first.conversation_id,
+    )
+    assert reply.kind == "clarification" and not reply.confirmation_token
+    with pytest.raises(ValueError):
+        service.confirm_action(first.action_id, first.confirmation_token)
+    exact = service.handle_message(
+        message="Ontem", request_id="single-date", conversation_id=first.conversation_id
+    )
+    assert exact.kind == "confirmation" and "06/12/2026" in exact.message
+
+
+@pytest.mark.parametrize(
+    ("amount", "chosen"),
+    [
+        ("entre R$ 300 e 400", "300"),
+        ("de R$ 300 a 400", "300"),
+        ("no valor de 5% da proposta", "5"),
+        ("no valor de 5 por cento da proposta", "5"),
+        ("de aproximadamente R$ 300", "300"),
+        ("de até R$ 300", "300"),
+    ],
+)
+def test_nonexact_prices_require_final_amount(db, amount, chosen):
+    service = new_service(db, PAYABLE | {"valor": chosen})
+    reply = service.handle_message(
+        message=f"Crie uma conta a pagar {amount} para Oficina Alfa pelo frete, vence amanhã",
+        request_id="ambiguous-price",
+    )
+    assert reply.kind == "clarification" and not reply.confirmation_token
+    assert "valor" in reply.message.lower() and db.query(Lancamento).count() == 0
+
+
+@pytest.mark.parametrize(("amount", "accepted"), [("40,00", True), ("450,00", False)])
+def test_historical_email_can_only_quote_its_recorded_amount(db, amount, accepted):
+    service = new_service(
+        db,
+        {"tool": "responder_conversa", "message": "Olá."},
+        {
+            "tool": "responder_conversa",
+            "message": f"No resultado anterior aparecia R$ {amount}.",
+        },
+    )
+    first = service.handle_message(message="Olá", request_id="first")
+    db.add(
+        AssistantMessage(
+            conversation_id=first.conversation_id,
+            role="assistant",
+            kind="text",
+            content="Mensagem consultada.",
+            details_json={
+                "email_items": [
+                    {"reference": "synthetic", "summary": "Preço informado R$ 40,00."}
+                ]
+            },
+        )
+    )
+    db.commit()
+    answer = service.handle_message(
+        message="E o valor mencionado?",
+        conversation_id=first.conversation_id,
+        request_id="email-value",
+    )
+    assert (f"R$ {amount}" in answer.message) == accepted
+
+
+def test_after_range_only_final_price_is_needed_for_new_preview(db):
+    service = new_service(
+        db, PAYABLE | {"valor": "300"}, {"tool": "corrigir_lancamento", "valor": "350"}
+    )
+    first = service.handle_message(
+        message="Crie uma conta a pagar entre R$ 300 e 400 para Oficina Alfa pelo frete, vence amanhã",
+        request_id="range",
+    )
+    assert not first.confirmation_token
+    exact = service.handle_message(
+        message="350", request_id="final-price", conversation_id=first.conversation_id
+    )
+    assert exact.kind == "confirmation" and "R$ 350,00" in exact.message

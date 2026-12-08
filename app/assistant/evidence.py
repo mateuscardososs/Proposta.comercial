@@ -28,6 +28,7 @@ def validate_execution_claims(
     *,
     tool_results: Sequence[ProviderToolResult],
     allow_historical_email_claim: bool = False,
+    historical_money_source: str = "",
 ) -> None:
     """Reject claims about system state or actions without request-scoped evidence."""
 
@@ -168,6 +169,23 @@ def validate_execution_claims(
 
     # Account balances and financial state are rendered by FinanceAdapter from
     # this request's records. Other tool results cannot substantiate them.
+    amounts = re.findall(
+        r"r\$\s*\d+(?:[.,]\d+)*|\b\d+(?:[.,]\d+)*\s+(?:reais|real)\b", normalized
+    )
+    bare_amount = re.fullmatch(r"[\s*]*(\d[\d.]*,\d{2})[\s*.!]*", normalized)
+    if bare_amount:
+        amounts.append(bare_amount[1])
+    if amounts:
+        source = historical_money_source if allow_historical_email_claim else ""
+        if email_result and email_result.state in {"success", "partial", "stale"}:
+            source = str(email_result.payload.get("messages", []))
+        if not source:
+            raise ValueError("Um valor monetário exige evidência da consulta correspondente.")
+        source = normalize_text(source).replace(" ", "")
+        for amount in amounts:
+            token = re.escape(amount.replace(" ", ""))
+            if not re.search(r"(?<![\d.,])" + token + r"(?!\d|[.,]\d)", source):
+                raise ValueError("A resposta de e-mail inventou um valor.")
     financial_facts = (
         r"\b(?:saldos?|a pagar|a receber|baixei|quitei|recebi|paguei)\b|"
         r"\b(?:tem|possui|ha|deve|falta|disponivel|total)\b.{0,24}r\$\s*\d|"
@@ -187,6 +205,7 @@ def validate_conversation_claims(
     tool_results: Sequence[ProviderToolResult],
     current_message: str,
     historical_email_evidence: Callable[[], bool],
+    historical_money_source: Callable[[], str],
 ) -> None:
     """Validate conversation claims; historical evidence is fetched lazily by the caller."""
     internal_markers = (
@@ -212,9 +231,8 @@ def validate_conversation_claims(
         validate_execution_claims(
             message,
             tool_results=tool_results,
-            allow_historical_email_claim=(
-                historical_label and historical_email_evidence()
-            ),
+            allow_historical_email_claim=historical_label and historical_email_evidence(),
+            historical_money_source=historical_money_source() if historical_label and re.search(r"\d", normalized_message) else "",
         )
         has_current_email_evidence = any(result.tool == "consultar_emails" for result in tool_results)
         if (

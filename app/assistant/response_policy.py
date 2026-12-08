@@ -77,6 +77,7 @@ def _validate_conversation_grounding(
         command.message,
         tool_results=tool_results,
         allow_historical_email_claim=historical_email_label,
+        historical_money_source=latest_email_evidence if historical_email_label else "",
     )
     requests_board_facts = (
         any(term in normalized_request for term in ("tarefa", "pendencia", "quadro", "prazo"))

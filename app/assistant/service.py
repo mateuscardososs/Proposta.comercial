@@ -257,6 +257,12 @@ class AssistantService:
                     kind="clarification",
                     message="As etapas ficaram pendentes. Qual operação você quer tratar primeiro?",
                 )
+            if (
+                command is None and reply is None
+                and intent_routing.asks_about_own_debt(clean_message)
+                and intent_routing.financial_intent_allows("consultar_financeiro", clean_message, pending=False)
+            ):
+                command = FinanceQueryCommand()
             if command is None and reply is None and self._direct_document_query(clean_message):
                 reply = self._execute_document_query(conversation.id, clean_message)
             if (
@@ -2311,6 +2317,7 @@ class AssistantService:
         validate_conversation_claims(
             command.message, tool_results=tool_results, current_message=current_message,
             historical_email_evidence=lambda: self._has_historical_email_evidence(conversation_id),
+            historical_money_source=lambda: self._latest_email_source(conversation_id),
         )
         email_result = next(
             (result for result in reversed(tool_results) if result.tool == "consultar_emails"),
@@ -2341,6 +2348,9 @@ class AssistantService:
         )
 
     def _has_historical_email_evidence(self, conversation_id: int) -> bool:
+        return bool(self._latest_email_source(conversation_id))
+
+    def _latest_email_source(self, conversation_id: int) -> str:
         rows = (
             self.db.query(AssistantMessage)
             .filter(
@@ -2351,7 +2361,10 @@ class AssistantService:
             .limit(self.context_messages)
             .all()
         )
-        return any(bool(row.details_json.get("email_items")) for row in rows)
+        for row in rows:
+            if items := row.details_json.get("email_items"):
+                return str(items)
+        return ""
 
     def _confirm_latest(self, conversation_id: int) -> AssistantReply:
         action = self._latest_control_action(conversation_id)
