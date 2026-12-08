@@ -12,7 +12,7 @@ from time import monotonic
 from typing import TypeVar
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import update
+from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -474,11 +474,15 @@ class AssistantService:
                     reply = None
             if reply is not None:
                 pass
-            elif direct_control is None and isinstance(command, (ConfirmActionCommand, CancelActionCommand)):
+            elif isinstance(command, (ConfirmActionCommand, CancelActionCommand)) and (
+                source == "voice" or direct_control is None
+                or self._ambiguous_control_phrase(clean_message)
+            ):
                 reply = AssistantReply(
                     conversation_id=conversation.id,
                     kind="clarification",
-                    message=(
+                    message="Use os controles da prévia para confirmar ou cancelar a ação."
+                    if direct_control is not None or source == "voice" else (
                         "Nao entendi essa confirmacao com seguranca. Diga 'Pode criar' para confirmar ou 'Cancela' para cancelar."
                     ),
                 )
@@ -833,6 +837,11 @@ class AssistantService:
         if isinstance(command, UnsupportedCommand):
             return UnsupportedCommand(message="Não consegui atender a esse pedido com as ferramentas disponíveis.")
         return command
+
+    @staticmethod
+    def _ambiguous_control_phrase(message: str) -> bool:
+        phrase = " ".join(normalize_text(message).split())
+        return "?" in phrase or phrase.rstrip(".! ") == "nao cancela"
 
     @staticmethod
     def _direct_control_command(
@@ -1280,6 +1289,7 @@ class AssistantService:
         action = self.db.get(AssistantAction, action_id)
         if action is None:
             raise ValueError("Acao de confirmacao nao encontrada.")
+        self._verify_conversation_actor(action.conversation_id)
         finance_actions.verify_actor(action, self.actor_id)
         self._validate_confirmation_token(action, confirmation_token)
         finance_actions.verify_deadline(action, self._request_now())
@@ -1485,6 +1495,7 @@ class AssistantService:
         action = self.db.get(AssistantAction, action_id)
         if action is None:
             raise ValueError("Acao de confirmacao nao encontrada.")
+        self._verify_conversation_actor(action.conversation_id)
         finance_actions.verify_actor(action, self.actor_id)
         self._validate_confirmation_token(action, confirmation_token)
         return self._cancel_action_record(action, record_message=True)
@@ -1564,16 +1575,24 @@ class AssistantService:
         if self._prune_expired_email_details():
             self.db.commit()
             self.db.refresh(conversation)
-        return [
-            AssistantMessageView(
+        pending_ids = set(
+            self.db.scalars(select(AssistantAction.id).filter_by(
+                conversation_id=conversation_id, status="pending",
+            ))
+        )
+        messages = []
+        for message in conversation.messages:
+            details = self._safe_reply_details(message.details_json)
+            if message.role == "assistant" and message.kind == "confirmation":
+                details["action_pending"] = details.get("action_id") in pending_ids
+            messages.append(AssistantMessageView(
                 role=message.role,
                 kind=message.kind,
                 content=message.content,
                 created_at=message.created_at.isoformat(),
-                details=self._safe_reply_details(message.details_json),
-            )
-            for message in conversation.messages
-        ]
+                details=details,
+            ))
+        return messages
 
     def _local_now(self) -> datetime:
         value = self.now()
@@ -1603,7 +1622,7 @@ class AssistantService:
             user_message = self.db.get(AssistantMessage, request_record.user_message_id)
             if user_message is None or user_message.content != message:
                 raise ValueError("O identificador de requisicao ja foi usado com outra mensagem.")
-            self._verify_request_context(user_message, page_context)
+            self._verify_request_context(user_message, page_context, source)
             if request_record.status == "completed":
                 cached = self._cached_reply(request_id)
                 if cached is not None:
@@ -1662,7 +1681,7 @@ class AssistantService:
             self.db.query(AssistantMessage).filter(AssistantMessage.request_id == request_id).first()
         )
         if existing_user_message is not None:
-            self._verify_request_context(existing_user_message, page_context)
+            self._verify_request_context(existing_user_message, page_context, source)
             if existing_user_message.content != message or (conversation_id and conversation_id != existing_user_message.conversation_id):
                 raise ValueError("O identificador de requisição pertence a outro pedido.")
             cached = self._cached_reply(request_id)
@@ -1721,12 +1740,16 @@ class AssistantService:
             raise ValueError("Esta solicitação já foi recebida. Tente novamente com o mesmo pedido.") from None
         return conversation
 
-    def _verify_request_context(self, message: AssistantMessage, page_context: dict | None) -> None:
+    def _verify_request_context(self, message: AssistantMessage, page_context: dict | None, source: str) -> None:
         metadata = message.details_json
         if metadata.get("page_context", {}) != (page_context or {}) or metadata.get("actor_id") != self.actor_id:
             raise ValueError("O identificador de requisição pertence a outro usuário ou contexto de página.")
+        if metadata.get("source", "text") != source:
+            raise ValueError("A origem da mensagem mudou. Envie uma nova solicitação.")
 
     def _verify_conversation_actor(self, conversation_id: int) -> None:
+        # Legacy conversations without attribution keep the caller's access checks.
+        # The first recorded operator owns the conversation from then on.
         actor = (
             self.db.query(AssistantMessage.details_json["actor_id"].as_integer())
             .filter(

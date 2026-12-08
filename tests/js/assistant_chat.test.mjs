@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { AssistantChatController, bootstrapAssistantChat } from "../../app/static/assistant_chat.js";
+import { createAssistantSession } from "../../app/static/assistant_session.js";
 
 
 function response(payload, { ok = true, status = 200 } = {}) {
@@ -164,6 +165,70 @@ test("voice history shows the stored transcript as a normal user message", async
     globalThis.window = oldWindow;
     globalThis.document = oldDocument;
   }
+});
+
+test("cancelling one of two previews leaves the other usable after navigation", async (t) => {
+  const oldWindow = globalThis.window;
+  const oldDocument = globalThis.document;
+  t.after(() => {
+    globalThis.window = oldWindow;
+    globalThis.document = oldDocument;
+  });
+  const storage = new Map();
+  const sessionStorage = { getItem: (key) => storage.get(key), setItem: (key, value) => storage.set(key, value) };
+  const makeElement = () => ({
+    children: [], classList: { toggle() {} }, listeners: {}, dataset: {},
+    addEventListener(name, callback) { this.listeners[name] = callback; },
+    append(...items) { this.children.push(...items); },
+    appendChild(item) { this.children.push(item); },
+    replaceChildren() { this.children = []; },
+    remove() {}, focus() {}, querySelectorAll() { return []; },
+  });
+  const messages = [];
+  const controls = [];
+  globalThis.window = {
+    sessionStorage,
+    crypto: { randomUUID: () => "preview-request" },
+    async fetch(url, options) {
+      if (url === "/api/assistant/conversations/9") return response({ messages });
+      if (url === "/api/assistant/messages") {
+        const action_id = messages.length + 1;
+        const payload = { conversation_id: 9, action_id, action_type: "create_task",
+          kind: "confirmation", message: `Prévia ${action_id}`, confirmation_token: `token-${action_id}` };
+        messages.push({ role: "assistant", kind: "confirmation", content: payload.message,
+          details: { action_id, action_type: payload.action_type, action_pending: true } });
+        return response(payload);
+      }
+      const [, id, action] = url.match(/actions\/(\d+)\/(confirm|cancel)$/);
+      controls.push([action, JSON.parse(options.body).confirmation_token]);
+      messages[Number(id) - 1].details.action_pending = false;
+      const payload = { conversation_id: 9, action_id: Number(id), kind: "success", message: action };
+      messages.push({ role: "assistant", kind: "success", content: action, details: payload });
+      return response(payload);
+    },
+  };
+  globalThis.document = { createElement: makeElement };
+  function openPanel() {
+    const elements = Object.fromEntries(["form", "message", "send", "history", "empty", "status", "retry"]
+      .map((part) => [`assistant-${part}`, makeElement()]));
+    const chat = bootstrapAssistantChat({ getElementById: (id) => elements[id] }, { session: createAssistantSession(17) });
+    const buttons = (articleIndex) => elements["assistant-history"].children[articleIndex].children
+      .find((child) => child.className === "assistant-confirm-actions").children;
+    return { chat, buttons };
+  }
+  const initial = openPanel();
+  await initial.chat.send("Prepare uma tarefa");
+  await initial.chat.send("Prepare outra tarefa");
+  const ambiguous = await initial.chat.sendReviewed("Confirmo");
+  assert.match(ambiguous.message, /mais de uma prévia/);
+  assert.deepEqual(controls, []);
+  await initial.buttons(1)[1].listeners.click();
+  assert.deepEqual(controls, [["cancel", "token-2"]]);
+  const reopened = openPanel();
+  await reopened.chat.loadHistory();
+  assert.equal(reopened.chat.currentAction().actionId, 1);
+  await reopened.buttons(0)[0].listeners.click();
+  assert.deepEqual(controls, [["cancel", "token-2"], ["confirm", "token-1"]]);
 });
 
 

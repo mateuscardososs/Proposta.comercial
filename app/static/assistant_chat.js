@@ -57,7 +57,7 @@ export class AssistantChatController {
       this.options.setConversationId?.(payload.conversation_id);
       const retryable = payload.kind === "error" && payload.retryable === true;
       this.pending = retryable ? attempt : null;
-      this.options.onAssistantMessage?.(payload, attempt.startedAt);
+      await this.options.onAssistantMessage?.(payload, attempt.startedAt);
       this.options.onRetryAvailable?.(retryable);
       return payload;
     } catch (error) {
@@ -128,7 +128,7 @@ export function bootstrapAssistantChat(root = document, options = {}) {
   const status = root.getElementById("assistant-status");
   const retryButton = root.getElementById("assistant-retry");
   const session = options.session ?? createAssistantSession(null);
-  let currentPreview = null;
+  const previews = new Map();
   let historyLoaded = !session.conversationId;
   let previewTimer = 0;
 
@@ -150,39 +150,51 @@ export function bootstrapAssistantChat(root = document, options = {}) {
     if (options.isOpen?.() !== false) input.focus();
   }
 
+  function previewCredential(actionId) {
+    if (!historyLoaded || controller.pending) return null;
+    const preview = previews.get(actionId);
+    const credential = session.getPreview(actionId);
+    return preview && credential && credential.token === preview.details.confirmation_token ? credential : null;
+  }
+
+  function availableActions() {
+    return [...previews.keys()].map(previewCredential).filter(Boolean);
+  }
+
   function currentAction() {
-    const credential = session.preview;
-    if (!currentPreview || !credential || !historyLoaded || controller.pending ||
-        credential.actionId !== currentPreview.details.action_id ||
-        credential.token !== currentPreview.details.confirmation_token) return null;
-    return credential;
+    const actions = availableActions();
+    return actions.length === 1 ? actions[0] : null;
   }
 
   function refreshPreview() {
     clearTimeout(previewTimer);
-    if (!currentPreview) return;
-    const credential = currentAction();
-    currentPreview.controls.hidden = !credential;
-    if (currentPreview.form) currentPreview.form.hidden = !credential;
-    currentPreview.notice.hidden = Boolean(credential);
-    currentPreview.notice.textContent = controller.pending
-      ? "Para conferir a situação da prévia, use Tentar novamente."
-      : "Peça uma nova prévia para continuar.";
-    currentPreview.controls.querySelectorAll("button").forEach((button) => { button.disabled = controller.busy; });
-    if (credential?.expiresAt) {
+    let nextExpiry = Infinity;
+    for (const [id, preview] of previews) {
+      const credential = previewCredential(id);
+      preview.controls.hidden = !credential;
+      if (preview.form) preview.form.hidden = !credential;
+      preview.notice.hidden = Boolean(credential);
+      preview.notice.textContent = controller.pending
+        ? "Para conferir a situação da prévia, use Tentar novamente."
+        : "Peça uma nova prévia para continuar.";
+      preview.controls.querySelectorAll("button").forEach((button) => { button.disabled = controller.busy; });
+      if (credential?.expiresAt) nextExpiry = Math.min(nextExpiry, credential.expiresAt);
+    }
+    if (Number.isFinite(nextExpiry)) {
       previewTimer = setTimeout(() => {
-        if (!session.preview) session.clearPreview();
+        for (const id of previews.keys()) if (!session.getPreview(id)) session.clearPreview(id);
         refreshPreview();
-      }, Math.max(0, credential.expiresAt - Date.now()) + 1);
+      }, Math.max(0, nextExpiry - Date.now()) + 1);
     }
   }
 
-  function retirePreview() {
-    if (!currentPreview) return;
-    currentPreview.controls.hidden = true;
-    if (currentPreview.form) currentPreview.form.hidden = true;
-    currentPreview.notice.hidden = true;
-    currentPreview = null;
+  function retirePreview(actionId) {
+    const preview = previews.get(actionId);
+    if (!preview) return;
+    preview.controls.hidden = true;
+    if (preview.form) preview.form.hidden = true;
+    preview.notice.hidden = true;
+    previews.delete(actionId);
   }
 
   function addLink(container, url, label, download = false) {
@@ -216,8 +228,8 @@ export function bootstrapAssistantChat(root = document, options = {}) {
       article.appendChild(text);
     }
 
-    if (kind === "confirmation" && positiveId(details.action_id)) {
-      retirePreview();
+    if (kind === "confirmation" && positiveId(details.action_id) && details.action_pending !== false) {
+      retirePreview(details.action_id);
       const controls = document.createElement("div");
       controls.className = "assistant-confirm-actions";
       const confirm = document.createElement("button");
@@ -235,7 +247,7 @@ export function bootstrapAssistantChat(root = document, options = {}) {
       cancel.addEventListener("click", () => runAction("cancel", details));
       controls.append(confirm, cancel);
       const notice = document.createElement("small");
-      currentPreview = { details, controls, notice };
+      previews.set(details.action_id, { details, controls, notice });
       article.append(controls, notice);
     }
 
@@ -256,7 +268,8 @@ export function bootstrapAssistantChat(root = document, options = {}) {
       }
       article.appendChild(list);
     }
-    if (currentPreview?.details === details && Object.keys(details.report_fields || {}).length) {
+    const preview = previews.get(details.action_id);
+    if (preview?.details === details && Object.keys(details.report_fields || {}).length) {
       const form = document.createElement("form");
       form.className = "assistant-report-preview";
       const missing = new Set(details.report_missing_fields || []);
@@ -282,7 +295,7 @@ export function bootstrapAssistantChat(root = document, options = {}) {
         event.preventDefault();
         runReportPreviewEdit(details, form, update);
       });
-      currentPreview.form = form;
+      preview.form = form;
       article.appendChild(form);
     }
     const links = document.createElement("div");
@@ -439,14 +452,18 @@ export function bootstrapAssistantChat(root = document, options = {}) {
     return details;
   }
 
-  function applyReply(payload, receivedAt) {
+  async function applyReply(payload, receivedAt) {
+    const checkOtherPreviews = payload.action_id && session.previews.some(
+      (credential) => credential.actionId !== payload.action_id,
+    );
     if (payload.kind === "confirmation" && payload.action_id && payload.confirmation_token) {
       session.setPreview(payload, receivedAt);
     } else if (payload.action_id) {
-      session.clearPreview();
-      retirePreview();
+      session.clearPreview(payload.action_id);
+      retirePreview(payload.action_id);
     }
     appendMessage("assistant", payload.message, payload.kind, payload);
+    if (checkOtherPreviews) await reconcileHistory();
   }
 
   const controller = new AssistantChatController({
@@ -462,8 +479,8 @@ export function bootstrapAssistantChat(root = document, options = {}) {
   });
 
   async function runAction(action, details) {
-    const credential = currentAction();
-    if (controller.busy || !credential || currentPreview?.details !== details) {
+    const credential = previewCredential(details.action_id);
+    if (controller.busy || !credential || previews.get(details.action_id)?.details !== details) {
       return showControlHelp("Revise a prévia atual ou peça uma nova.");
     }
     controller._setBusy(true);
@@ -477,13 +494,11 @@ export function bootstrapAssistantChat(root = document, options = {}) {
         body: JSON.stringify({ confirmation_token: credential.token }),
       });
       const payload = await responseJson(response);
-      session.clearPreview();
-      retirePreview();
-      applyReply(payload);
+      await applyReply(payload);
       return payload;
     } catch (error) {
       if ([400, 403, 404, 409].includes(error.status)) {
-        session.clearPreview();
+        session.clearPreview(details.action_id);
         await reconcileHistory();
       }
       return showControlHelp(error.message, "error");
@@ -494,8 +509,8 @@ export function bootstrapAssistantChat(root = document, options = {}) {
   }
 
   async function runReportPreviewEdit(details, form, submitButton) {
-    const credential = currentAction();
-    if (controller.busy || !credential || currentPreview?.details !== details) return;
+    const credential = previewCredential(details.action_id);
+    if (controller.busy || !credential || previews.get(details.action_id)?.details !== details) return;
     const fields = {};
     form.querySelectorAll("[data-report-field]").forEach((field) => {
       fields[field.dataset.reportField] = field.value;
@@ -511,12 +526,10 @@ export function bootstrapAssistantChat(root = document, options = {}) {
           body: JSON.stringify({ confirmation_token: credential.token, fields }),
         });
       const payload = await responseJson(response);
-      session.clearPreview();
-      retirePreview();
-      applyReply(payload);
+      await applyReply(payload);
     } catch (error) {
       // An unacknowledged edit can still have replaced the server-side token.
-      session.clearPreview();
+      session.clearPreview(details.action_id);
       await reconcileHistory();
       showControlHelp(error.message, "error");
     } finally {
@@ -539,31 +552,45 @@ export function bootstrapAssistantChat(root = document, options = {}) {
       );
       const payload = await responseJson(response);
       const messages = Array.isArray(payload.messages) ? payload.messages : [];
-      const latest = messages.findLast((message) =>
-        message.role === "assistant" && positiveId(message.details?.action_id));
-      const token = historyPreviewToken(latest, session.preview);
-      if (!token) session.clearPreview();
-      else {
+      const latestById = new Map();
+      for (const message of messages) {
+        if (message.role === "assistant" && positiveId(message.details?.action_id)) {
+          latestById.set(message.details.action_id, message);
+        }
+      }
+      for (const credential of session.previews || []) {
+        const latest = latestById.get(credential.actionId);
+        const token = historyPreviewToken(latest, credential);
+        if (!token) {
+          session.clearPreview(credential.actionId);
+          continue;
+        }
         const rawTime = latest.created_at || "";
         const createdAt = Date.parse(/(?:Z|[+-]\d\d:\d\d)$/.test(rawTime) ? rawTime : rawTime + "Z");
         if (Number.isFinite(createdAt)) {
           session.setPreview({ ...latest.details, confirmation_token: token }, createdAt);
         }
       }
-      retirePreview();
+      previews.clear();
       history.replaceChildren();
       historyLoaded = true;
       if (!messages.length && empty) history.appendChild(empty);
       for (const message of messages) {
         const details = { ...message.details };
-        if (message === latest && session.preview && token) details.confirmation_token = token;
+        if (positiveId(details.action_id)) {
+          if (message === latestById.get(details.action_id)) {
+            const token = historyPreviewToken(message, session.getPreview(details.action_id));
+            if (token) details.confirmation_token = token;
+          } else {
+            details.action_pending = false;
+          }
+        }
         appendMessage(message.role, message.content, message.kind, details);
-        if (message.kind === "confirmation" && message !== latest) retirePreview();
       }
     } catch (error) {
       if ([401, 403, 404].includes(error.status)) {
         session.clear();
-        retirePreview();
+        previews.clear();
         history.replaceChildren();
         if (empty) history.appendChild(empty);
         historyLoaded = true;
@@ -599,12 +626,16 @@ export function bootstrapAssistantChat(root = document, options = {}) {
       return showControlHelp("Use a prévia para confirmar ou cancelar uma ação.");
     }
     if (intent) {
-      const credential = currentAction();
+      const actions = availableActions();
+      if (actions.length > 1) {
+        return showControlHelp("Há mais de uma prévia. Use os controles da prévia que você deseja confirmar ou cancelar.");
+      }
+      const credential = actions[0];
       if (!credential || (source === "voice" && (
         preview?.conversationId !== credential.conversationId ||
         preview.actionId !== credential.actionId || preview.token !== credential.token
       ))) return showControlHelp("Confira a prévia atual ou peça uma nova antes de confirmar ou cancelar.");
-      return runAction(intent, currentPreview.details);
+      return runAction(intent, previews.get(credential.actionId).details);
     }
     historyLoaded = true;
     return controller.send(message, { source });

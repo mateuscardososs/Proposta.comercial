@@ -13,7 +13,7 @@ export function normalizePageContext(context) {
 }
 
 export function controlIntent(message) {
-  const normalized = message.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
+  const normalized = message.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase().trim();
   const words = normalized.replace(/[^a-z0-9 ]+/g, " ").replace(/\s+/g, " ").trim();
   const confirm = new Set([
     "pode criar", "pode confirmar", "confirmo", "sim pode criar",
@@ -38,11 +38,20 @@ export function createAssistantSession(actorId, getStorage = () => window.sessio
   try {
     if (key) state = JSON.parse(getStorage().getItem(key) || "{}") ?? {};
   } catch (_error) { /* The panel can run without browser storage. */ }
+  if (state.preview && positiveId(state.preview.actionId)) {
+    state = { conversationId: state.conversationId, previews: { [state.preview.actionId]: state.preview } };
+  }
 
   function save() {
     try {
       if (key) getStorage().setItem(key, JSON.stringify(state));
     } catch (_error) { /* Keep the current page's conversation in memory. */ }
+  }
+  for (const [id, preview] of Object.entries(state.previews || {})) {
+    if (preview?.expiresAt !== null && !(preview?.expiresAt > Date.now())) {
+      delete state.previews[id];
+      save();
+    }
   }
 
   return {
@@ -54,18 +63,23 @@ export function createAssistantSession(actorId, getStorage = () => window.sessio
       state = { conversationId: id };
       save();
     },
-    get preview() {
-      const preview = state.preview;
+    getPreview(actionId) {
+      const preview = positiveId(actionId) ? state.previews?.[actionId] : null;
       if (!preview || preview.conversationId !== this.conversationId ||
-          !positiveId(preview.actionId) || typeof preview.token !== "string" ||
+          preview.actionId !== actionId || typeof preview.token !== "string" ||
           (preview.expiresAt !== null && !(preview.expiresAt > Date.now()))) return null;
       return preview;
     },
+    get previews() {
+      return Object.keys(state.previews || {}).map((id) => this.getPreview(Number(id))).filter(Boolean);
+    },
     setPreview(payload, receivedAt = Date.now()) {
+      if (!positiveId(payload.action_id) || typeof payload.confirmation_token !== "string") return;
       const actionType = payload.action_type || null;
       const finance = ["create_lancamento", "settle_lancamento"].includes(actionType);
-      const prior = state.preview?.actionId === payload.action_id ? state.preview.expiresAt : null;
-      state.preview = {
+      state.previews ??= {};
+      const prior = state.previews[payload.action_id]?.expiresAt;
+      state.previews[payload.action_id] = {
         conversationId: this.conversationId,
         actionId: payload.action_id,
         actionType,
@@ -74,8 +88,9 @@ export function createAssistantSession(actorId, getStorage = () => window.sessio
       };
       save();
     },
-    clearPreview() {
-      delete state.preview;
+    clearPreview(actionId) {
+      if (!state.previews?.[actionId]) return;
+      delete state.previews[actionId];
       save();
     },
     clear() {
@@ -88,6 +103,7 @@ export function createAssistantSession(actorId, getStorage = () => window.sessio
 }
 
 export function historyPreviewToken(message, preview) {
-  return message?.kind === "confirmation" && preview?.actionId === message.details?.action_id &&
+  return message?.kind === "confirmation" && message.details?.action_pending !== false &&
+    preview?.actionId === message.details?.action_id &&
     preview.actionType === (message.details.action_type || null) ? preview.token : null;
 }

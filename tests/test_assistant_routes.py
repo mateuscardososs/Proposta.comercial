@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app.assistant.contracts import (
@@ -8,9 +9,10 @@ from app.assistant.contracts import (
     TaskQueryCommand,
 )
 from app.assistant.provider import ProviderResponseError
+from app.assistant.service import AssistantService
 from app.db import SessionLocal
 from app.main import app
-from app.models import AssistantMessage
+from app.models import AssistantAction, AssistantMessage, Task
 from app.routers.assistant import get_assistant_provider
 
 
@@ -20,6 +22,14 @@ class RouteProvider:
 
     def interpret(self, messages, *, today, timezone, **_context):
         return self.command
+
+
+@pytest.fixture
+def task_provider(monkeypatch):
+    provider = RouteProvider()
+    provider.command = TaskCreateCommand(title="Revisar a balança")
+    monkeypatch.setitem(app.dependency_overrides, get_assistant_provider, lambda: provider)
+    return provider
 
 
 def test_assistant_uses_same_global_panel_on_regular_and_legacy_pages():
@@ -129,6 +139,95 @@ def test_assistant_api_creates_preview_then_idempotent_task():
     assert repeated.status_code == 200
     assert first.json()["task_id"] == repeated.json()["task_id"]
     assert first.json()["task_url"].startswith("/web/board/")
+
+
+@pytest.mark.parametrize("message", ["Confirmo", "Cancelar"])
+def test_voice_message_requires_confirm_or_cancel_from_the_preview(task_provider, message):
+    with TestClient(app) as client:
+        payload = client.post("/api/assistant/messages", json={
+            "message": "Crie a tarefa revisar a balança", "request_id": "voice-preview",
+        }).json()
+        assert payload["kind"] == "confirmation"
+        reply = client.post("/api/assistant/messages", json={
+            "message": message,
+            "request_id": "voice-control",
+            "conversation_id": payload["conversation_id"],
+            "source": "voice",
+        })
+        assert reply.status_code == 200
+        assert reply.json()["kind"] == "clarification"
+        assert reply.json()["confirmation_token"] is None
+        with SessionLocal() as db:
+            assert db.get(AssistantAction, payload["action_id"]).status == "pending"
+            assert db.query(Task).count() == 0
+        action = "confirm" if message == "Confirmo" else "cancel"
+        response = client.post(
+            f"/api/assistant/actions/{payload['action_id']}/{action}",
+            json={"confirmation_token": payload["confirmation_token"]},
+        )
+        assert response.status_code == 200
+        with SessionLocal() as db:
+            target_status = "executed" if action == "confirm" else "cancelled"
+            assert db.get(AssistantAction, payload["action_id"]).status == target_status
+
+
+@pytest.mark.parametrize("action", ["confirm_action", "cancel_action"])
+def test_preview_uses_recorded_conversation_owner(db, task_provider, action):
+    owner = AssistantService(db, task_provider, actor_id=1)
+    other = AssistantService(db, task_provider, actor_id=2)
+    draft = owner.handle_message(message="Crie a tarefa revisar a balança", request_id="owned-preview")
+    assert draft.kind == "confirmation"
+    with pytest.raises(ValueError, match="outro usuário"):
+        getattr(other, action)(draft.action_id, draft.confirmation_token)
+    assert db.get(AssistantAction, draft.action_id).status == "pending"
+    getattr(owner, action)(draft.action_id, draft.confirmation_token)
+    expected = "executed" if action == "confirm_action" else "cancelled"
+    assert db.get(AssistantAction, draft.action_id).status == expected
+
+
+def test_unattributed_legacy_preview_keeps_compatibility_with_valid_token(db, task_provider):
+    initial = AssistantService(db, task_provider)
+    draft = initial.handle_message(message="Crie a tarefa revisar a balança", request_id="legacy-preview")
+    assert draft.kind == "confirmation"
+    reply = AssistantService(db, task_provider, actor_id=1).confirm_action(draft.action_id, draft.confirmation_token)
+    assert reply.kind == "success"
+
+
+def test_message_retry_keeps_original_source(task_provider):
+    with TestClient(app) as client:
+        message = {"message": "Crie a tarefa revisar a balança", "request_id": "voice-origin"}
+        first = client.post("/api/assistant/messages", json={**message, "source": "voice"})
+        assert first.json()["kind"] == "confirmation"
+        changed = client.post("/api/assistant/messages", json={
+            **message, "source": "text", "retry": True,
+        })
+        assert changed.status_code == 400
+        assert "origem" in changed.json()["detail"]
+
+
+def test_history_indicates_each_preview_that_can_still_be_resolved(task_provider):
+    with TestClient(app) as client:
+        first = client.post("/api/assistant/messages", json={
+            "message": "Crie a tarefa revisar a balança", "request_id": "first-preview",
+        }).json()
+        task_provider.command = TaskCreateCommand(title="Fechar a lista")
+        second = client.post("/api/assistant/messages", json={
+            "message": "Crie a tarefa fechar a lista",
+            "request_id": "second-preview",
+            "conversation_id": first["conversation_id"],
+        }).json()
+        assert first["kind"] == second["kind"] == "confirmation"
+        cancelled = client.post(
+            f"/api/assistant/actions/{second['action_id']}/cancel",
+            json={"confirmation_token": second["confirmation_token"]},
+        )
+        assert cancelled.status_code == 200
+        history = client.get(f"/api/assistant/conversations/{first['conversation_id']}").json()
+        states = {
+            item["details"]["action_id"]: item["details"]["action_pending"]
+            for item in history["messages"] if item["kind"] == "confirmation"
+        }
+        assert states == {first["action_id"]: True, second["action_id"]: False}
 
 
 def test_conversation_history_endpoint_returns_messages():
