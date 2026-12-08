@@ -519,7 +519,8 @@ def test_cancelled_daily_snapshot_is_not_written(db):
     assert db.query(DailyScheduleSnapshot).count() == 0
 
 
-def test_new_save_request_does_not_create_a_second_pending_snapshot_action(db):
+@pytest.mark.parametrize("control", ["confirm", "cancel"])
+def test_new_save_request_does_not_create_a_second_pending_snapshot_action(db, control):
     service = AssistantService(db, provider=None, now=_now)
     preview = service.handle_message(message="Salve a agenda", request_id="daily-pending-one")
     repeated = service.handle_message(
@@ -530,8 +531,48 @@ def test_new_save_request_does_not_create_a_second_pending_snapshot_action(db):
 
     assert repeated.kind == "clarification"
     assert "já existe uma prévia" in repeated.message.casefold()
+    assert repeated.action_id == preview.action_id
+    assert repeated.confirmation_token is None
     assert db.query(AssistantAction).filter_by(action_type="save_daily_schedule").count() == 1
     assert db.query(DailyScheduleSnapshot).count() == 0
+    confirmation = next(item for item in service.get_history(preview.conversation_id) if item.kind == "confirmation")
+    assert confirmation.details["action_pending"] is True
+    assert "confirmation_token" not in confirmation.details
+
+    control_action = service.confirm_action if control == "confirm" else service.cancel_action
+    control_action(preview.action_id, preview.confirmation_token)
+    assert db.query(DailyScheduleSnapshot).count() == int(control == "confirm")
+    next_preview = service.handle_message(
+        message="Gere e salve novamente a agenda",
+        request_id="daily-pending-resolved",
+        conversation_id=preview.conversation_id,
+    )
+    assert next_preview.kind == "confirmation"
+    assert next_preview.action_id != preview.action_id
+
+
+def test_stale_daily_schedule_preview_allows_replacement(db):
+    service = AssistantService(db, provider=None, now=_now)
+    first = service.handle_message(message="Salve a agenda", request_id="daily-stale-first")
+    other = service.handle_message(message="Salve a agenda", request_id="daily-stale-other")
+    assert other.conversation_id != first.conversation_id
+    service.confirm_action(other.action_id, other.confirmation_token)
+    stale = service.confirm_action(first.action_id, first.confirmation_token)
+    assert stale.kind == "clarification"
+    assert "mudou desde a prévia" in stale.message
+    assert db.query(DailyScheduleSnapshot).count() == 1
+
+    replacement = service.handle_message(
+        message="Salve novamente a agenda",
+        request_id="daily-stale-replacement",
+        conversation_id=first.conversation_id,
+    )
+    assert replacement.kind == "confirmation"
+    assert replacement.action_id != first.action_id
+    with pytest.raises(ValueError):
+        service.confirm_action(first.action_id, first.confirmation_token)
+    service.confirm_action(replacement.action_id, replacement.confirmation_token)
+    assert [item.version for item in db.query(DailyScheduleSnapshot).order_by(DailyScheduleSnapshot.version)] == [1, 2]
 
 
 def test_assistant_task_duration_is_confirmed_and_saved_as_estimate(db):

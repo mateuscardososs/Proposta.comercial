@@ -167,7 +167,7 @@ test("voice history shows the stored transcript as a normal user message", async
   }
 });
 
-test("cancelling one of two previews leaves the other usable after navigation", async (t) => {
+function previewPanelHarness(t, fetch) {
   const oldWindow = globalThis.window;
   const oldDocument = globalThis.document;
   t.after(() => {
@@ -184,51 +184,133 @@ test("cancelling one of two previews leaves the other usable after navigation", 
     replaceChildren() { this.children = []; },
     remove() {}, focus() {}, querySelectorAll() { return []; },
   });
-  const messages = [];
-  const controls = [];
   globalThis.window = {
     sessionStorage,
     crypto: { randomUUID: () => "preview-request" },
-    async fetch(url, options) {
-      if (url === "/api/assistant/conversations/9") return response({ messages });
-      if (url === "/api/assistant/messages") {
-        const action_id = messages.length + 1;
-        const payload = { conversation_id: 9, action_id, action_type: "create_task",
-          kind: "confirmation", message: `Prévia ${action_id}`, confirmation_token: `token-${action_id}` };
-        messages.push({ role: "assistant", kind: "confirmation", content: payload.message,
-          details: { action_id, action_type: payload.action_type, action_pending: true } });
-        return response(payload);
-      }
-      const [, id, action] = url.match(/actions\/(\d+)\/(confirm|cancel)$/);
-      controls.push([action, JSON.parse(options.body).confirmation_token]);
-      messages[Number(id) - 1].details.action_pending = false;
-      const payload = { conversation_id: 9, action_id: Number(id), kind: "success", message: action };
-      messages.push({ role: "assistant", kind: "success", content: action, details: payload });
-      return response(payload);
-    },
+    fetch,
   };
   globalThis.document = { createElement: makeElement };
-  function openPanel() {
+  return function openPanel() {
     const elements = Object.fromEntries(["form", "message", "send", "history", "empty", "status", "retry"]
       .map((part) => [`assistant-${part}`, makeElement()]));
-    const chat = bootstrapAssistantChat({ getElementById: (id) => elements[id] }, { session: createAssistantSession(17) });
-    const buttons = (articleIndex) => elements["assistant-history"].children[articleIndex].children
-      .find((child) => child.className === "assistant-confirm-actions").children;
-    return { chat, buttons };
-  }
+    const session = createAssistantSession(17);
+    const chat = bootstrapAssistantChat({ getElementById: (id) => elements[id] }, { session });
+    const controls = (articleIndex) => elements["assistant-history"].children[articleIndex].children
+      .find((child) => child.className === "assistant-confirm-actions");
+    return { chat, controls, session };
+  };
+}
+
+test("cancelling one of two previews leaves the other usable after navigation", async (t) => {
+  const messages = [];
+  const controls = [];
+  const openPanel = previewPanelHarness(t, async (url, options) => {
+    if (url === "/api/assistant/conversations/9") return response({ messages });
+    if (url === "/api/assistant/messages") {
+      const action_id = messages.length + 1;
+      const payload = { conversation_id: 9, action_id, action_type: "create_task",
+        kind: "confirmation", message: `Prévia ${action_id}`, confirmation_token: `token-${action_id}` };
+      messages.push({ role: "assistant", kind: "confirmation", content: payload.message,
+        details: { action_id, action_type: payload.action_type, action_pending: true } });
+      return response(payload);
+    }
+    const [, id, action] = url.match(/actions\/(\d+)\/(confirm|cancel)$/);
+    controls.push([action, JSON.parse(options.body).confirmation_token]);
+    messages[Number(id) - 1].details.action_pending = false;
+    const payload = { conversation_id: 9, action_id: Number(id), kind: "success", message: action };
+    messages.push({ role: "assistant", kind: "success", content: action, details: payload });
+    return response(payload);
+  });
   const initial = openPanel();
   await initial.chat.send("Prepare uma tarefa");
   await initial.chat.send("Prepare outra tarefa");
   const ambiguous = await initial.chat.sendReviewed("Confirmo");
   assert.match(ambiguous.message, /mais de uma prévia/);
   assert.deepEqual(controls, []);
-  await initial.buttons(1)[1].listeners.click();
+  await initial.controls(1).children[1].listeners.click();
   assert.deepEqual(controls, [["cancel", "token-2"]]);
   const reopened = openPanel();
   await reopened.chat.loadHistory();
   assert.equal(reopened.chat.currentAction().actionId, 1);
-  await reopened.buttons(0)[0].listeners.click();
+  await reopened.controls(0).children[0].listeners.click();
   assert.deepEqual(controls, [["cancel", "token-2"], ["confirm", "token-1"]]);
+});
+
+
+test("a pending preview without a local token prevents generic text and voice confirmation", async (t) => {
+  const confirmation = (action_id) => ({
+    role: "assistant", kind: "confirmation", content: `Prévia ${action_id}`,
+    details: { action_id, action_pending: true },
+  });
+  const messages = [confirmation(1)];
+  const posts = [];
+  const openPanel = previewPanelHarness(t, async (url, options) => {
+    if (url === "/api/assistant/conversations/9") return response({ messages });
+    posts.push([url, JSON.parse(options.body)]);
+    return response({ conversation_id: 9, action_id: 1, kind: "success", message: "Confirmada." });
+  });
+  const original = openPanel();
+  original.session.setConversation(9);
+  original.session.setPreview({ action_id: 1, confirmation_token: "token-1" });
+  const reopened = openPanel();
+  await reopened.chat.loadHistory();
+
+  const voiceContext = reopened.chat.currentAction();
+  assert.equal(voiceContext.actionId, 1);
+  messages.push(confirmation(2)); // Another tab prepares this action after the panel loads.
+  const text = await reopened.chat.sendReviewed("Confirmo");
+  const voice = await reopened.chat.sendReviewed("Cancelar", { source: "voice", preview: voiceContext });
+  assert.deepEqual(posts, []);
+  assert.match(text.message, /mais de uma prévia/);
+  assert.match(voice.message, /mais de uma prévia/);
+  assert.equal(reopened.chat.currentAction(), null);
+  assert.equal(reopened.controls(1).hidden, true);
+  assert.equal(reopened.controls(0).hidden, false);
+  await reopened.controls(0).children[0].listeners.click();
+  assert.deepEqual(posts, [["/api/assistant/actions/1/confirm", { confirmation_token: "token-1" }]]);
+});
+
+
+test("asking again about a pending agenda keeps its token and controls after navigation", async (t) => {
+  const messages = [];
+  const posts = [];
+  const openPanel = previewPanelHarness(t, async (url, options) => {
+    if (url === "/api/assistant/conversations/9") return response({ messages });
+    if (url === "/api/assistant/messages") {
+      const payload = messages.length ? {
+        conversation_id: 9, kind: "clarification", action_id: 1, message: "Já existe uma prévia de agenda.",
+      } : {
+        conversation_id: 9, kind: "confirmation", action_id: 1, message: "Revise a agenda.",
+        confirmation_token: "agenda-token",
+      };
+      const details = { action_id: 1, ...(messages.length ? {} : { action_pending: true }) };
+      messages.push({ role: "assistant", kind: payload.kind, content: payload.message, details });
+      return response(payload);
+    }
+    posts.push([url, JSON.parse(options.body)]);
+    messages[0].details.action_pending = false;
+    const payload = { kind: "text", action_id: 1, message: "Agenda cancelada." };
+    messages.push({ role: "assistant", kind: payload.kind, content: payload.message, details: payload });
+    return response(payload);
+  });
+
+  const initial = openPanel();
+  await initial.chat.sendReviewed("Salve a agenda");
+  await initial.chat.sendReviewed("Gere e salve novamente a agenda");
+  assert.equal(initial.chat.currentAction()?.token, "agenda-token");
+  assert.equal(initial.controls(1).hidden, false);
+
+  const reopened = openPanel();
+  await reopened.chat.loadHistory();
+  assert.equal(reopened.chat.currentAction()?.token, "agenda-token");
+  assert.equal(reopened.controls(0).hidden, false);
+  await reopened.controls(0).children[1].listeners.click();
+  assert.deepEqual(posts, [["/api/assistant/actions/1/cancel", { confirmation_token: "agenda-token" }]]);
+
+  const afterCancel = openPanel();
+  await afterCancel.chat.loadHistory();
+  assert.equal(afterCancel.chat.currentAction(), null);
+  assert.equal(afterCancel.session.getPreview(1), null);
 });
 
 

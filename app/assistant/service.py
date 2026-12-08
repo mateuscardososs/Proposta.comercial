@@ -966,7 +966,7 @@ class AssistantService:
             .filter(
                 AssistantAction.conversation_id == conversation_id,
                 AssistantAction.action_type == "save_daily_schedule",
-                AssistantAction.status.in_(("pending", "needs_clarification")),
+                AssistantAction.status == "pending",
             )
             .order_by(AssistantAction.id.desc())
             .first()

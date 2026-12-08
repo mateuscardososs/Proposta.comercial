@@ -157,13 +157,9 @@ export function bootstrapAssistantChat(root = document, options = {}) {
     return preview && credential && credential.token === preview.details.confirmation_token ? credential : null;
   }
 
-  function availableActions() {
-    return [...previews.keys()].map(previewCredential).filter(Boolean);
-  }
-
   function currentAction() {
-    const actions = availableActions();
-    return actions.length === 1 ? actions[0] : null;
+    if (previews.size !== 1) return null;
+    return previewCredential(previews.keys().next().value);
   }
 
   function refreshPreview() {
@@ -452,13 +448,13 @@ export function bootstrapAssistantChat(root = document, options = {}) {
     return details;
   }
 
-  async function applyReply(payload, receivedAt) {
+  async function applyReply(payload, receivedAt, { fromMessage = false } = {}) {
     const checkOtherPreviews = payload.action_id && session.previews.some(
       (credential) => credential.actionId !== payload.action_id,
     );
     if (payload.kind === "confirmation" && payload.action_id && payload.confirmation_token) {
       session.setPreview(payload, receivedAt);
-    } else if (payload.action_id) {
+    } else if (payload.action_id && !(fromMessage && payload.kind === "clarification")) {
       session.clearPreview(payload.action_id);
       retirePreview(payload.action_id);
     }
@@ -473,7 +469,7 @@ export function bootstrapAssistantChat(root = document, options = {}) {
     getPageContext: options.getPageContext,
     setConversationId: (id) => session.setConversation(id),
     onUserMessage: (message) => appendMessage("user", message),
-    onAssistantMessage: applyReply,
+    onAssistantMessage: (payload, receivedAt) => applyReply(payload, receivedAt, { fromMessage: true }),
     onBusy: (value) => setBusy(value),
     onRetryAvailable: (available) => { retryButton.hidden = !available; },
   });
@@ -554,7 +550,9 @@ export function bootstrapAssistantChat(root = document, options = {}) {
       const messages = Array.isArray(payload.messages) ? payload.messages : [];
       const latestById = new Map();
       for (const message of messages) {
-        if (message.role === "assistant" && positiveId(message.details?.action_id)) {
+        // A clarification can refer to a preview without updating its state.
+        if (message.role === "assistant" && message.kind !== "clarification" &&
+            positiveId(message.details?.action_id)) {
           latestById.set(message.details.action_id, message);
         }
       }
@@ -617,20 +615,21 @@ export function bootstrapAssistantChat(root = document, options = {}) {
 
   async function sendReviewed(message, { source = "text", preview } = {}) {
     if (controller.busy) throw new Error("Aguarde a solicitação anterior.");
-    if (session.conversationId && !historyLoaded) {
-      await loadHistory();
+    const intent = controlIntent(message);
+    const refreshBeforeControl = intent === "confirm" || intent === "cancel";
+    if (session.conversationId && (!historyLoaded || refreshBeforeControl)) {
+      // Another tab can add a pending preview after this panel loaded.
+      await loadHistory({ refresh: refreshBeforeControl });
       if (!historyLoaded) return showControlHelp("Aguarde a conversa carregar. Feche e abra o assistente para tentar novamente.");
     }
-    const intent = controlIntent(message);
     if (intent === "ambiguous") {
       return showControlHelp("Use a prévia para confirmar ou cancelar uma ação.");
     }
     if (intent) {
-      const actions = availableActions();
-      if (actions.length > 1) {
+      if (previews.size > 1) {
         return showControlHelp("Há mais de uma prévia. Use os controles da prévia que você deseja confirmar ou cancelar.");
       }
-      const credential = actions[0];
+      const credential = currentAction();
       if (!credential || (source === "voice" && (
         preview?.conversationId !== credential.conversationId ||
         preview.actionId !== credential.actionId || preview.token !== credential.token
