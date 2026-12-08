@@ -171,7 +171,7 @@ def test_editing_preserves_original_and_requires_separate_classification(http, d
     assert saved.original_json == source
     detail = http.get(company).text
     assert "Original irrepetível &lt;script&gt;" in detail
-    assert 'href="/web/crm/review"' in detail
+    assert f'action="/web/crm/companies/{company_id}/classify"' in detail
     assert "Razão corrigida" in http.get(f"{BASE}/review").text
 
 

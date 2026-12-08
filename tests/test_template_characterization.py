@@ -56,10 +56,10 @@ def render_case(case):
 
 
 @pytest.mark.parametrize(("case", "expected"), [
-    ("shell_anonymous", "052aff037640241ce9bcff1a2a1e8d71622b13080f45716525200c8057a69fe6"),
-    ("shell_authenticated", "76e11e8a41c3b99110d74df361f678872af6181d848ed936be58806668d5b9a6"),
-    ("proposal_new", "f038ec46f13f9b063fe33e890f475ff630c5d16999651bae2ca02dbb58b012be"),
-    ("proposal_revision", "459f4b395a736fb7ba7ee92b9de7d1f10214c7cee2d54ed6f4c8b30ce07dbb4f"),
+    ("shell_anonymous", "fddfc86a4ba26b7285a065746f3ad3d8ffa53faf8dec2658e4bb4081dd58d569"),
+    ("shell_authenticated", "c370ef61df30b72880f7ab7827cb23d082a489e2fd1b740e9167f21a79c98123"),
+    ("proposal_new", "be722f160e04a16181a90a481d2db7b87bb5da950fbb3146653532cbc8af0e9f"),
+    ("proposal_revision", "e933c379fb42fd28008bcb9bfb831509dea7218bb2b15ae20eb1bf5a40d4a0cb"),
 ])
 def test_integral_html_matches_baseline(case, expected):
     assert sha256(render_case(case).encode("utf-8")).hexdigest() == expected
