@@ -61,7 +61,7 @@ test("send gives immediate feedback and always clears busy state", async () => {
 });
 
 
-test("voice messages appear as one normal user bubble when automatically sent", async () => {
+test("reviewed voice messages appear as one normal user bubble", async () => {
   const sample = harness();
   await sample.controller.send("frase reconhecida de teste", { source: "voice" });
 
@@ -96,6 +96,29 @@ test("retrying a voice request retains its id and transcript without duplicating
 });
 
 
+test("a retry keeps the initial page context and a new request reads the current page", async () => {
+  let context = { client_id: 9, service_call_id: "3", email_id: 0, proposal_id: 4, extra: 7 };
+  const sample = harness({
+    getPageContext: () => context,
+    fetchImpl: async (_url, options) => {
+      sample.requests.push(JSON.parse(options.body));
+      return sample.requests.length === 1
+        ? response({ conversation_id: 7, kind: "error", retryable: true, message: "Tente novamente." })
+        : response({ conversation_id: 7, kind: "text", message: "Pronto." });
+    },
+  });
+  await sample.controller.send("Confira este cliente");
+  context = { email_id: 11 };
+  await sample.controller.retry();
+  await sample.controller.send("Confira este e-mail");
+  assert.deepEqual(sample.requests.map((request) => request.page_context), [
+    { client_id: 9, proposal_id: 4 },
+    { client_id: 9, proposal_id: 4 },
+    { email_id: 11 },
+  ]);
+});
+
+
 test("voice history shows the stored transcript as a normal user message", async () => {
   const oldWindow = globalThis.window;
   const oldDocument = globalThis.document;
@@ -104,6 +127,7 @@ test("voice history shows the stored transcript as a normal user message", async
     addEventListener(name, callback) { this.listeners[name] = callback; },
     append(...items) { this.children.push(...items); },
     appendChild(item) { this.children.push(item); },
+    replaceChildren() { this.children = []; },
     remove() { this.removed = true; },
     focus() {}, requestSubmit() {},
     querySelectorAll() { return []; },
@@ -124,7 +148,9 @@ test("voice history shows the stored transcript as a normal user message", async
   };
   globalThis.document = { createElement: makeElement };
   try {
-    const controller = bootstrapAssistantChat({ getElementById: (id) => elements.get(id) });
+    const controller = bootstrapAssistantChat({ getElementById: (id) => elements.get(id) }, {
+      session: { conversationId: 22, clearPreview() {} },
+    });
     await controller.loadHistory();
     const rendered = [];
     const walk = (element) => {

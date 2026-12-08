@@ -24,9 +24,10 @@ def test_today_is_home_and_shell_has_keyboard_navigation(db):
     assert "data-sidebar-toggle" in response.text
     assert 'data-nav-group="operacao"' in response.text
     assert 'data-nav-group="comunicacao"' in response.text
-    assert response.text.index('aria-label="E-mails e mensagens"') < response.text.index(
-        'aria-label="Assistente"'
+    assert response.text.index('aria-label="Clientes e contatos"') < response.text.index(
+        'aria-label="E-mails"'
     )
+    assert 'aria-label="Campanhas"' in response.text
     assert 'localStorage.getItem("adbalancas-nav-collapsed")' in response.text
     assert (
         'aria-label="Breadcrumb"' not in response.text
@@ -97,7 +98,7 @@ def test_messages_page_explains_sync_status_and_never_offers_email_mutations(db)
     assert response.status_code == 200
     assert "Uma falha é diferente de uma caixa vazia" in response.text
     assert "não altera flags" in response.text
-    assert "Enviar" not in response.text
+    assert "Enviar" not in response.text.split("<main", 1)[1].split("</main>", 1)[0]
     assert "Excluir" not in response.text
 
 

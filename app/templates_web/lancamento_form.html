@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 
 {% block content %}
+{% if entry %}<span hidden data-assistant-page-context data-lancamento-id="{{ entry.id }}"></span>{% endif %}
 <section class="page-header">
   <span class="eyebrow">Financeiro · lançamento manual</span>
   <h1 class="page-title">

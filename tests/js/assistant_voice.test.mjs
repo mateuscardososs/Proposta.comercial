@@ -54,6 +54,7 @@ function harness(overrides = {}) {
     onLevel: (level) => levels.push(level),
     silenceMs: 100,
     minimumSilenceMs: 100,
+    requireReview: false,
     resumeDelayMs: 0,
     ...overrides,
   });
@@ -121,6 +122,25 @@ test("silence transcribes, submits automatically, and starts the spoken reply", 
   assert.equal(sample.controller.state, "speaking");
   assert.equal(sample.controller.pendingTranscript, undefined);
   assert.equal(sample.audios[0].playCalls, 1);
+  sample.controller.stop();
+});
+
+
+test("voice waits for review and sends only the corrected text", async () => {
+  const sent = [];
+  const transcripts = [];
+  const sample = harness({
+    requireReview: true,
+    onTranscript: (text) => transcripts.push(text),
+    sendText: async (text) => { sent.push(text); return { message: "Pronto", kind: "success" }; },
+  });
+  await sample.controller.start();
+  await finishBySilence(sample.controller);
+  assert.equal(sample.controller.state, "reviewing");
+  assert.deepEqual(transcripts, ["Pode criar"]);
+  assert.deepEqual(sent, []);
+  await sample.controller.submitTranscript("Consulte os serviços");
+  assert.deepEqual(sent, ["Consulte os serviços"]);
   sample.controller.stop();
 });
 

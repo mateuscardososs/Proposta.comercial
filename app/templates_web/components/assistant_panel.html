@@ -1,0 +1,53 @@
+<dialog id="assistant-panel" class="assistant-panel" aria-labelledby="assistant-title"
+        data-actor-id="{{ request.scope.get('session', {}).get('auth_user_id', '') }}">
+  <div class="assistant-panel-layout">
+    <div class="assistant-panel-head">
+      <h2 id="assistant-title">Assistente</h2>
+      <button type="button" class="btn btn-secondary" id="assistant-close">Fechar</button>
+      <div class="assistant-context" id="assistant-context" hidden>
+        <p id="assistant-context-label"></p>
+        <button type="button" class="btn btn-ghost" id="assistant-clear-context">Limpar contexto</button>
+      </div>
+    </div>
+
+    <div class="assistant-history" id="assistant-history" role="log" aria-label="Conversa">
+      <div class="assistant-empty" id="assistant-empty">
+        <strong>O que você precisa fazer?</strong>
+        <p>Você pode pedir “Quais contas vencem esta semana?” ou “Anote que iniciei um serviço”.</p>
+      </div>
+    </div>
+
+    <div class="assistant-entry">
+      <div class="assistant-voice" id="assistant-voice" aria-label="Conversa por voz">
+        <div class="assistant-voice-actions">
+          <button class="btn btn-secondary" id="voice-start" type="button" disabled>Usar microfone</button>
+          <button class="btn btn-secondary" id="voice-stop" type="button" hidden>Parar áudio</button>
+          <button class="btn btn-ghost" id="voice-repeat" type="button" hidden>Ouvir resposta</button>
+          <button class="btn btn-secondary" id="voice-end" type="button" hidden>Parar microfone</button>
+          <meter class="assistant-voice-level" id="voice-level" min="0" max="1" value="0" hidden
+                 aria-label="Nível do microfone"></meter>
+        </div>
+        <p class="assistant-voice-state" id="voice-state" data-state="idle" role="status"></p>
+      </div>
+
+      <form id="voice-transcript-review" class="assistant-composer" hidden>
+        <label for="voice-transcript">Revise a transcrição</label>
+        <div class="assistant-composer-row">
+          <textarea id="voice-transcript" rows="2" maxlength="4000" required></textarea>
+          <button class="btn btn-primary" id="voice-transcript-send" type="submit">Enviar fala revisada</button>
+        </div>
+        <button class="btn btn-ghost" id="voice-transcript-discard" type="button">Descartar fala</button>
+      </form>
+
+      <form class="assistant-composer" id="assistant-form">
+        <label for="assistant-message">Sua mensagem</label>
+        <div class="assistant-composer-row">
+          <textarea id="assistant-message" rows="2" maxlength="4000" placeholder="Digite o que precisa" required></textarea>
+          <button class="btn btn-primary" id="assistant-send" type="submit">Enviar</button>
+        </div>
+      </form>
+      <p id="assistant-status" role="status"></p>
+      <button class="btn btn-secondary" id="assistant-retry" type="button" hidden>Tentar novamente</button>
+    </div>
+  </div>
+</dialog>

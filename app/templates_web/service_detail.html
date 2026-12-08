@@ -7,6 +7,7 @@
 {% set event_labels = {'call_received': 'Chamado recebido', 'visit_started': 'Visita iniciada', 'inspection': 'Inspecao', 'execution_started': 'Execucao iniciada', 'execution_completed': 'Execucao concluida', 'note': 'Observacao', 'correction': 'Correcao'} %}
 
 {% block content %}
+<span hidden data-assistant-page-context data-service-call-id="{{ call.id }}"></span>
 <section class="page-header" data-service-summary>
   <div><span class="eyebrow">Serviço confirmado</span>
   <h1 class="page-title">Chamado #{{ call.id }} · {{ call.summary }}</h1>

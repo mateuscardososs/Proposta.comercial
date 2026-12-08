@@ -14,6 +14,7 @@ export class VoiceSessionController {
     this.currentAudio = null;
     this.lastReply = null;
     this.lastAudioBlob = null;
+    this.reviewContext = null;
     this.heardSpeech = false;
     this.lastSpeechAt = 0;
     this._inFlight = Promise.resolve();
@@ -62,6 +63,7 @@ export class VoiceSessionController {
     if (!this._isCurrent(generation) || !this.stream) return;
     this.heardSpeech = false;
     this.lastSpeechAt = 0;
+    this.reviewContext = this.options.getReviewContext?.();
     this.capture = this.options.captureFactory(
       this.stream,
       (level, now) => this.observeLevel(level, now),
@@ -107,10 +109,36 @@ export class VoiceSessionController {
       if (!this._isCurrent(generation)) return;
       const text = String(transcript?.text || "").trim();
       if (!text) throw new Error("Não foi possível reconhecer uma fala. Tente novamente.");
-      this.lastReply = null;
-      this.lastAudioBlob = null;
-      this._setState("processing");
-      const reply = await this.options.sendText(text);
+      if (this.options.requireReview !== false) {
+        this._setState("reviewing");
+        this.options.onTranscript?.(text);
+        return;
+      }
+      await this._sendReviewed(text, generation);
+    } catch (error) {
+      if (!this._isCurrent(generation)) return;
+      this._recoverSession(error instanceof Error ? error : new Error(String(error)), generation);
+    }
+  }
+
+  submitTranscript(text) {
+    if (!this.active || this.state !== "reviewing") return Promise.resolve();
+    const reviewed = String(text || "").trim();
+    if (!reviewed) return Promise.resolve();
+    this._inFlight = this._sendReviewed(reviewed, this.generation);
+    return this._inFlight;
+  }
+
+  discardTranscript() {
+    if (!this.active || this.state !== "reviewing") return;
+    this._setState("waiting");
+    this._scheduleListeningResume(this.generation);
+  }
+
+  async _sendReviewed(text, generation) {
+    this._setState("processing");
+    try {
+      const reply = await this.options.sendText(text, this.reviewContext);
       if (!this._isCurrent(generation)) return;
       this.lastReply = reply;
       this.lastAudioBlob = null;
@@ -125,7 +153,7 @@ export class VoiceSessionController {
   async _requestSpeech(reply, generation) {
     clearTimeout(this._recoveryTimer);
     this._recoveryTimer = 0;
-    this._setState("speaking");
+    this._setState("synthesizing");
     try {
       const blob = await this.options.synthesize(reply);
       if (!this._isCurrent(generation)) return;
@@ -170,7 +198,7 @@ export class VoiceSessionController {
   }
 
   async repeatSpeech() {
-    if (!this.active || !this.lastAudioBlob) return;
+    if (!this.active || !this.lastAudioBlob || !["listening", "speaking", "error"].includes(this.state)) return;
     if (this.capture) {
       this.capture.cancel();
       this.capture = null;
@@ -179,7 +207,9 @@ export class VoiceSessionController {
   }
 
   async retrySpeech() {
-    if (!this.active || !this.lastReply) return;
+    if (!this.active || !this.lastReply || !["listening", "error"].includes(this.state)) return;
+    this.capture?.cancel();
+    this.capture = null;
     await this._requestSpeech(this.lastReply, this.generation);
   }
 
@@ -193,6 +223,9 @@ export class VoiceSessionController {
     this.currentAudio = null;
     releaseStream(this.stream);
     this.stream = null;
+    this.reviewContext = null;
+    this.lastAudioBlob = null;
+    this.lastReply = null;
     this.options.onLevel?.(0);
     this._setState("idle");
   }

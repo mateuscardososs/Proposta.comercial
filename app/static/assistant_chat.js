@@ -1,3 +1,7 @@
+import {
+  controlIntent, createAssistantSession, historyPreviewToken, normalizePageContext, positiveId,
+} from "./assistant_session.js";
+
 export class AssistantChatController {
   constructor(options) {
     this.options = options;
@@ -13,7 +17,14 @@ export class AssistantChatController {
 
     const attempt = retry && this.pending
       ? this.pending
-      : { message: cleanMessage, requestId: this.options.makeRequestId(), source };
+      : {
+          message: cleanMessage,
+          requestId: this.options.makeRequestId(),
+          source,
+          conversationId: this.options.getConversationId?.() ?? null,
+          context: normalizePageContext(this.options.getPageContext?.()),
+          startedAt: Date.now(),
+        };
     if (!retry) this.options.onUserMessage?.(attempt.message);
     this.pending = attempt;
     this.options.onRetryAvailable?.(false);
@@ -28,7 +39,8 @@ export class AssistantChatController {
         body: JSON.stringify({
           message: attempt.message,
           request_id: attempt.requestId,
-          conversation_id: this.options.getConversationId?.() ?? null,
+          conversation_id: attempt.conversationId,
+          page_context: Object.keys(attempt.context).length ? attempt.context : null,
           retry: Boolean(retry),
           source: attempt.source,
         }),
@@ -41,18 +53,16 @@ export class AssistantChatController {
       if (!Number.isInteger(payload.conversation_id) || payload.conversation_id < 1) {
         throw new Error("O assistente retornou uma conversa inválida.");
       }
+      attempt.conversationId = payload.conversation_id;
       this.options.setConversationId?.(payload.conversation_id);
-      this.options.onAssistantMessage?.(payload);
-      if (payload.kind === "error" && payload.retryable === true) {
-        this.pending = attempt;
-        this.options.onRetryAvailable?.(true);
-      } else {
-        this.pending = null;
-      }
+      const retryable = payload.kind === "error" && payload.retryable === true;
+      this.pending = retryable ? attempt : null;
+      this.options.onAssistantMessage?.(payload, attempt.startedAt);
+      this.options.onRetryAvailable?.(retryable);
       return payload;
     } catch (error) {
       const safeError = error?.name === "AbortError"
-        ? new Error("O assistente demorou para responder. Tente novamente; a mesma solicitação será reconciliada sem duplicar tarefas.")
+        ? new Error("O assistente demorou para responder. Use Tentar novamente para verificar a mesma solicitação.")
         : error instanceof Error ? error : new Error(String(error));
       this.options.onAssistantMessage?.({ kind: "error", message: safeError.message });
       this.options.onRetryAvailable?.(true);
@@ -84,7 +94,9 @@ export async function responseJson(response) {
     throw new Error("O servidor retornou uma resposta inválida.");
   }
   if (!response.ok) {
-    throw new Error(payload?.detail || "A operação não foi concluída.");
+    const error = new Error(typeof payload?.detail === "string" ? payload.detail : "A operação não foi concluída.");
+    error.status = response.status;
+    throw error;
   }
   return payload;
 }
@@ -106,7 +118,7 @@ export async function fetchWithTimeout(fetchImpl, url, options = {}, timeoutMs =
 }
 
 
-export function bootstrapAssistantChat(root = document) {
+export function bootstrapAssistantChat(root = document, options = {}) {
   const form = root.getElementById("assistant-form");
   if (!form) return null;
   const input = root.getElementById("assistant-message");
@@ -115,8 +127,10 @@ export function bootstrapAssistantChat(root = document) {
   const empty = root.getElementById("assistant-empty");
   const status = root.getElementById("assistant-status");
   const retryButton = root.getElementById("assistant-retry");
-  const initialConversation = new URLSearchParams(window.location.search).get("conversation_id");
-  let conversationId = initialConversation ? Number(initialConversation) : null;
+  const session = options.session ?? createAssistantSession(null);
+  let currentPreview = null;
+  let historyLoaded = !session.conversationId;
+  let previewTimer = 0;
 
   function makeRequestId() {
     if (window.crypto?.randomUUID) return window.crypto.randomUUID();
@@ -126,15 +140,59 @@ export function bootstrapAssistantChat(root = document) {
   function setBusy(value, text = "") {
     input.disabled = value;
     send.disabled = value;
-    status.textContent = value ? (text || "Consultando o assistente local...") : "";
+    status.textContent = value ? (text || "Processando solicitação…") : "";
     status.classList.toggle("is-busy", value);
+    refreshPreview();
+    options.onBusy?.(value);
   }
 
-  function updateConversation(id) {
-    conversationId = id;
-    const url = new URL(window.location.href);
-    url.searchParams.set("conversation_id", String(id));
-    window.history.replaceState({}, "", url);
+  function focusInput() {
+    if (options.isOpen?.() !== false) input.focus();
+  }
+
+  function currentAction() {
+    const credential = session.preview;
+    if (!currentPreview || !credential || !historyLoaded || controller.pending ||
+        credential.actionId !== currentPreview.details.action_id ||
+        credential.token !== currentPreview.details.confirmation_token) return null;
+    return credential;
+  }
+
+  function refreshPreview() {
+    clearTimeout(previewTimer);
+    if (!currentPreview) return;
+    const credential = currentAction();
+    currentPreview.controls.hidden = !credential;
+    if (currentPreview.form) currentPreview.form.hidden = !credential;
+    currentPreview.notice.hidden = Boolean(credential);
+    currentPreview.notice.textContent = controller.pending
+      ? "Para conferir a situação da prévia, use Tentar novamente."
+      : "Peça uma nova prévia para continuar.";
+    currentPreview.controls.querySelectorAll("button").forEach((button) => { button.disabled = controller.busy; });
+    if (credential?.expiresAt) {
+      previewTimer = setTimeout(() => {
+        if (!session.preview) session.clearPreview();
+        refreshPreview();
+      }, Math.max(0, credential.expiresAt - Date.now()) + 1);
+    }
+  }
+
+  function retirePreview() {
+    if (!currentPreview) return;
+    currentPreview.controls.hidden = true;
+    if (currentPreview.form) currentPreview.form.hidden = true;
+    currentPreview.notice.hidden = true;
+    currentPreview = null;
+  }
+
+  function addLink(container, url, label, download = false) {
+    if (typeof url !== "string" || !/^\/(?![\\/])[^\s\\]*$/.test(url)) return;
+    const link = document.createElement("a");
+    link.className = "btn btn-ghost";
+    link.href = url;
+    link.textContent = label;
+    if (download) link.setAttribute("download", "");
+    container.appendChild(link);
   }
 
   function appendMessage(role, content, kind = "text", details = {}) {
@@ -148,25 +206,39 @@ export function bootstrapAssistantChat(root = document) {
     label.className = "assistant-message-label";
     label.textContent = role === "user" ? "Você" : "Assistente";
     const text = document.createElement("span");
+    text.className = "assistant-message-text";
     text.textContent = content;
-    article.append(label, text);
+    article.appendChild(label);
+    if (role === "assistant" && kind === "text" && !details.action_id &&
+        !details.limitations?.length && content.length > 620) {
+      article.appendChild(expandable("Ver resposta completa", text));
+    } else {
+      article.appendChild(text);
+    }
 
-    if (kind === "confirmation" && details.action_id && details.confirmation_token) {
+    if (kind === "confirmation" && positiveId(details.action_id)) {
+      retirePreview();
       const controls = document.createElement("div");
       controls.className = "assistant-confirm-actions";
       const confirm = document.createElement("button");
       confirm.type = "button";
       confirm.className = "btn btn-primary";
-      confirm.textContent = details.report_fields ? "Confirmar e gerar DOCX/PDF" : "Confirmar";
+      confirm.textContent = Object.keys(details.report_fields || {}).length ? "Confirmar e gerar relatório"
+        : details.action_type === "create_lancamento" ? "Salvar lançamento"
+        : details.action_type === "settle_lancamento" ? "Confirmar baixa"
+        : "Confirmar";
       const cancel = document.createElement("button");
       cancel.type = "button";
       cancel.className = "btn btn-ghost";
       cancel.textContent = "Cancelar";
-      confirm.addEventListener("click", () => runAction(details, "confirm", controls));
-      cancel.addEventListener("click", () => runAction(details, "cancel", controls));
+      confirm.addEventListener("click", () => runAction("confirm", details));
+      cancel.addEventListener("click", () => runAction("cancel", details));
       controls.append(confirm, cancel);
-      article.appendChild(controls);
+      const notice = document.createElement("small");
+      currentPreview = { details, controls, notice };
+      article.append(controls, notice);
     }
+
     if (Array.isArray(details.report_candidates) && details.report_candidates.length) {
       const list = document.createElement("div");
       list.className = "assistant-confirm-actions";
@@ -175,14 +247,16 @@ export function bootstrapAssistantChat(root = document) {
         button.type = "button";
         button.className = "btn btn-ghost";
         button.textContent = `Preparar chamado #${candidate.id} · ${candidate.client || "Cliente não informado"} · ${candidate.summary || "Sem resumo"}`;
-        button.addEventListener("click", () => controller.send(
-          `Prepare o relatório técnico do chamado #${candidate.id}`,
-        ));
+        button.addEventListener("click", async () => {
+          if (controller.busy) return;
+          try { await sendReviewed(`Prepare o relatório técnico do chamado #${candidate.id}`); }
+          catch (_error) { /* see the conversation */ }
+        });
         list.appendChild(button);
       }
       article.appendChild(list);
     }
-    if (details.action_id && details.confirmation_token && details.report_fields) {
+    if (currentPreview?.details === details && Object.keys(details.report_fields || {}).length) {
       const form = document.createElement("form");
       form.className = "assistant-report-preview";
       const missing = new Set(details.report_missing_fields || []);
@@ -208,61 +282,21 @@ export function bootstrapAssistantChat(root = document) {
         event.preventDefault();
         runReportPreviewEdit(details, form, update);
       });
+      currentPreview.form = form;
       article.appendChild(form);
     }
-    if (details.task_url) {
-      const controls = document.createElement("div");
-      controls.className = "assistant-confirm-actions";
-      const link = document.createElement("a");
-      link.className = "btn btn-ghost";
-      link.href = details.task_url;
-      link.textContent = "Abrir tarefa no quadro";
-      controls.appendChild(link);
-      article.appendChild(controls);
+    const links = document.createElement("div");
+    links.className = "assistant-confirm-actions";
+    addLink(links, details.task_url, "Abrir tarefa no quadro");
+    addLink(links, details.service_url, "Abrir chamado");
+    addLink(links, details.proposal_url, "Preparar proposta");
+    addLink(links, details.lancamento_url, "Abrir lançamento");
+    for (const [index, url] of (details.task_urls || []).entries()) {
+      addLink(links, url, details.task_urls.length > 1 ? `Abrir lembrete ${index + 1}` : "Abrir tarefa no quadro");
     }
-    if (details.service_url || details.proposal_url || (Array.isArray(details.task_urls) && details.task_urls.length)) {
-      const controls = document.createElement("div");
-      controls.className = "assistant-confirm-actions";
-      if (details.service_url) {
-        const link = document.createElement("a");
-        link.className = "btn btn-ghost";
-        link.href = details.service_url;
-        link.textContent = "Abrir chamado";
-        controls.appendChild(link);
-      }
-      if (details.proposal_url) {
-        const link = document.createElement("a");
-        link.className = "btn btn-ghost";
-        link.href = details.proposal_url;
-        link.textContent = "Preparar proposta";
-        controls.appendChild(link);
-      }
-      for (const [index, url] of details.task_urls.entries()) {
-        const link = document.createElement("a");
-        link.className = "btn btn-ghost";
-        link.href = url;
-        link.textContent = details.task_urls.length > 1 ? `Abrir lembrete ${index + 1}` : "Abrir tarefa no quadro";
-        controls.appendChild(link);
-      }
-      article.appendChild(controls);
-    }
-    if (details.report_docx_url || details.report_pdf_url) {
-      const controls = document.createElement("div");
-      controls.className = "assistant-confirm-actions";
-      for (const [url, label] of [
-        [details.report_docx_url, "Baixar relatório DOCX"],
-        [details.report_pdf_url, "Baixar relatório PDF"],
-      ]) {
-        if (!url) continue;
-        const link = document.createElement("a");
-        link.className = "btn btn-ghost";
-        link.href = url;
-        link.textContent = label;
-        link.setAttribute("download", "");
-        controls.appendChild(link);
-      }
-      article.appendChild(controls);
-    }
+    addLink(links, details.report_docx_url, "Baixar relatório DOCX", true);
+    addLink(links, details.report_pdf_url, "Baixar relatório PDF", true);
+    if (links.childElementCount || links.children?.length) article.appendChild(links);
     if (Array.isArray(details.email_items) && details.email_items.length) {
       const list = document.createElement("div");
       list.className = "assistant-email-list";
@@ -309,13 +343,7 @@ export function bootstrapAssistantChat(root = document) {
         interval.textContent = `Período consultado: ${details.consulted_interval}`;
         list.appendChild(interval);
       }
-      for (const limitation of details.limitations || []) {
-        const note = document.createElement("small");
-        note.className = "assistant-email-limitation";
-        note.textContent = limitation;
-        list.appendChild(note);
-      }
-      article.appendChild(list);
+      article.appendChild(details.email_items.length > 3 ? expandable("Ver e-mails encontrados", list) : list);
     }
     if (details.daily_brief && Array.isArray(details.daily_brief.sources)) {
       const brief = document.createElement("div");
@@ -366,7 +394,7 @@ export function bootstrapAssistantChat(root = document) {
             ordered.appendChild(reason);
           }
         }
-        brief.appendChild(ordered);
+        brief.appendChild(items.length > 3 ? expandable("Ver todos os itens", ordered) : ordered);
       }
       for (const source of details.daily_brief.sources) {
         const card = document.createElement("section");
@@ -390,127 +418,218 @@ export function bootstrapAssistantChat(root = document) {
         card.appendChild(state);
         brief.appendChild(card);
       }
+      // Source failures and coverage remain visible even when the records are collapsed.
       article.appendChild(brief);
     }
+    for (const limitation of details.limitations || []) {
+      const note = document.createElement("small");
+      note.textContent = limitation;
+      article.appendChild(note);
+    }
     history.appendChild(article);
+    refreshPreview();
     history.scrollTop = history.scrollHeight;
+  }
+
+  function expandable(caption, content) {
+    const details = document.createElement("details");
+    const summary = document.createElement("summary");
+    summary.textContent = caption;
+    details.append(summary, content);
+    return details;
+  }
+
+  function applyReply(payload, receivedAt) {
+    if (payload.kind === "confirmation" && payload.action_id && payload.confirmation_token) {
+      session.setPreview(payload, receivedAt);
+    } else if (payload.action_id) {
+      session.clearPreview();
+      retirePreview();
+    }
+    appendMessage("assistant", payload.message, payload.kind, payload);
   }
 
   const controller = new AssistantChatController({
     fetchImpl: window.fetch.bind(window),
     makeRequestId,
-    getConversationId: () => conversationId,
-    setConversationId: updateConversation,
+    getConversationId: () => session.conversationId,
+    getPageContext: options.getPageContext,
+    setConversationId: (id) => session.setConversation(id),
     onUserMessage: (message) => appendMessage("user", message),
-    onAssistantMessage: (payload) => appendMessage("assistant", payload.message, payload.kind, payload),
+    onAssistantMessage: applyReply,
     onBusy: (value) => setBusy(value),
     onRetryAvailable: (available) => { retryButton.hidden = !available; },
   });
 
-  async function runAction(details, action, controls) {
-    if (controller.busy) return;
-    controls.querySelectorAll("button").forEach((button) => { button.disabled = true; });
+  async function runAction(action, details) {
+    const credential = currentAction();
+    if (controller.busy || !credential || currentPreview?.details !== details) {
+      return showControlHelp("Revise a prévia atual ou peça uma nova.");
+    }
     controller._setBusy(true);
-    setBusy(true, action === "confirm"
-      ? (details.report_fields ? "Gerando relatório técnico..." : "Salvando a tarefa...")
-      : "Cancelando...");
+    setBusy(true, action === "cancel" ? "Cancelando prévia…"
+      : details.action_type ? "Registrando no financeiro…"
+      : "Salvando a ação confirmada…");
     try {
-      const response = await fetchWithTimeout(window.fetch.bind(window), `/api/assistant/actions/${details.action_id}/${action}`, {
+      const response = await fetchWithTimeout(window.fetch.bind(window), `/api/assistant/actions/${credential.actionId}/${action}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ confirmation_token: details.confirmation_token }),
-      }, 95000);
+        body: JSON.stringify({ confirmation_token: credential.token }),
+      });
       const payload = await responseJson(response);
-      appendMessage("assistant", payload.message, payload.kind, payload);
+      session.clearPreview();
+      retirePreview();
+      applyReply(payload);
+      return payload;
     } catch (error) {
-      appendMessage("assistant", error.message, "error");
-      controls.querySelectorAll("button").forEach((button) => { button.disabled = false; });
+      if ([400, 403, 404, 409].includes(error.status)) {
+        session.clearPreview();
+        await reconcileHistory();
+      }
+      return showControlHelp(error.message, "error");
     } finally {
       controller._setBusy(false);
-      input.focus();
+      focusInput();
     }
   }
 
   async function runReportPreviewEdit(details, form, submitButton) {
-    if (controller.busy) return;
+    const credential = currentAction();
+    if (controller.busy || !credential || currentPreview?.details !== details) return;
     const fields = {};
-    form.querySelectorAll("[data-report-field]").forEach((input) => {
-      fields[input.dataset.reportField] = input.value;
+    form.querySelectorAll("[data-report-field]").forEach((field) => {
+      fields[field.dataset.reportField] = field.value;
     });
     submitButton.disabled = true;
     controller._setBusy(true);
-    setBusy(true, "Atualizando prévia; será necessária nova confirmação...");
+    setBusy(true, "Atualizando prévia do relatório…");
     try {
       const response = await fetchWithTimeout(window.fetch.bind(window),
-        `/api/assistant/actions/${details.action_id}/report-preview`, {
+        `/api/assistant/actions/${credential.actionId}/report-preview`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ confirmation_token: details.confirmation_token, fields }),
-        }, 95000);
+          body: JSON.stringify({ confirmation_token: credential.token, fields }),
+        });
       const payload = await responseJson(response);
-      appendMessage("assistant", payload.message, payload.kind, payload);
+      session.clearPreview();
+      retirePreview();
+      applyReply(payload);
     } catch (error) {
-      appendMessage("assistant", error.message, "error");
-      submitButton.disabled = false;
+      // An unacknowledged edit can still have replaced the server-side token.
+      session.clearPreview();
+      await reconcileHistory();
+      showControlHelp(error.message, "error");
     } finally {
       controller._setBusy(false);
-      input.focus();
+      submitButton.disabled = false;
+      focusInput();
     }
   }
 
-  async function loadHistory() {
-    if (!conversationId) return;
-    setBusy(true, "Carregando conversa...");
+  async function reconcileHistory() {
+    const id = session.conversationId;
+    if (!id) return;
+    historyLoaded = false;
     try {
       const response = await fetchWithTimeout(
         window.fetch.bind(window),
-        `/api/assistant/conversations/${conversationId}`,
-        {},
+        `/api/assistant/conversations/${id}`,
+        { cache: "no-store" },
         30000,
       );
       const payload = await responseJson(response);
-      for (const message of payload.messages || []) {
-        appendMessage(message.role, message.content, message.kind, message.details);
+      const messages = Array.isArray(payload.messages) ? payload.messages : [];
+      const latest = messages.findLast((message) =>
+        message.role === "assistant" && positiveId(message.details?.action_id));
+      const token = historyPreviewToken(latest, session.preview);
+      if (!token) session.clearPreview();
+      else {
+        const rawTime = latest.created_at || "";
+        const createdAt = Date.parse(/(?:Z|[+-]\d\d:\d\d)$/.test(rawTime) ? rawTime : rawTime + "Z");
+        if (Number.isFinite(createdAt)) {
+          session.setPreview({ ...latest.details, confirmation_token: token }, createdAt);
+        }
+      }
+      retirePreview();
+      history.replaceChildren();
+      historyLoaded = true;
+      if (!messages.length && empty) history.appendChild(empty);
+      for (const message of messages) {
+        const details = { ...message.details };
+        if (message === latest && session.preview && token) details.confirmation_token = token;
+        appendMessage(message.role, message.content, message.kind, details);
+        if (message.kind === "confirmation" && message !== latest) retirePreview();
       }
     } catch (error) {
+      if ([401, 403, 404].includes(error.status)) {
+        session.clear();
+        retirePreview();
+        history.replaceChildren();
+        if (empty) history.appendChild(empty);
+        historyLoaded = true;
+      }
       appendMessage("assistant", error.message, "error");
-    } finally {
-      setBusy(false);
     }
+  }
+
+  async function loadHistory({ refresh = false } = {}) {
+    if (controller.busy || (historyLoaded && !refresh)) return;
+    if (!session.conversationId) {
+      historyLoaded = true;
+      return;
+    }
+    controller._setBusy(true);
+    setBusy(true, "Carregando conversa…");
+    try { await reconcileHistory(); } finally { controller._setBusy(false); }
+  }
+
+  function showControlHelp(message, kind = "clarification") {
+    appendMessage("assistant", message, kind);
+    return { kind, message };
+  }
+
+  async function sendReviewed(message, { source = "text", preview } = {}) {
+    if (controller.busy) throw new Error("Aguarde a solicitação anterior.");
+    if (session.conversationId && !historyLoaded) {
+      await loadHistory();
+      if (!historyLoaded) return showControlHelp("Aguarde a conversa carregar. Feche e abra o assistente para tentar novamente.");
+    }
+    const intent = controlIntent(message);
+    if (intent === "ambiguous") {
+      return showControlHelp("Use a prévia para confirmar ou cancelar uma ação.");
+    }
+    if (intent) {
+      const credential = currentAction();
+      if (!credential || (source === "voice" && (
+        preview?.conversationId !== credential.conversationId ||
+        preview.actionId !== credential.actionId || preview.token !== credential.token
+      ))) return showControlHelp("Confira a prévia atual ou peça uma nova antes de confirmar ou cancelar.");
+      return runAction(intent, currentPreview.details);
+    }
+    historyLoaded = true;
+    return controller.send(message, { source });
   }
 
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     const message = input.value.trim();
     if (!message || controller.busy) return;
-    input.value = "";
-    try { await controller.send(message); } catch (_error) { /* rendered above */ }
-    input.focus();
+    try { await sendReviewed(message); } catch (_error) { /* see the conversation */ }
+    if (input.value.trim() === message) input.value = "";
+    focusInput();
   });
   input.addEventListener("keydown", (event) => {
-    if (event.key === "Enter" && !event.shiftKey) {
+    if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
       event.preventDefault();
       form.requestSubmit();
     }
   });
   retryButton.addEventListener("click", async () => {
+    if (controller.busy) return;
     retryButton.hidden = true;
-    try { await controller.retry(); } catch (_error) { /* rendered above */ }
-    input.focus();
+    try { await controller.retry(); } catch (_error) { /* see the conversation */ }
+    focusInput();
   });
 
-  controller.appendMessage = appendMessage;
-  controller.loadHistory = loadHistory;
-  loadHistory();
-  return controller;
-}
-
-
-let browserChat = null;
-export function getAssistantChat() { return browserChat; }
-
-if (typeof document !== "undefined") {
-  browserChat = bootstrapAssistantChat(document);
-  window.assistantChat = browserChat;
-  window.dispatchEvent(new CustomEvent("assistant-chat-ready", { detail: browserChat }));
+  return Object.assign(controller, { appendMessage, loadHistory, sendReviewed, currentAction });
 }

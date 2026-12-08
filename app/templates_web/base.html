@@ -8,6 +8,7 @@
   {% include "components/base_styles.html" %}
   {% include "components/comfort_tokens.html" %}
   <link rel="stylesheet" href="/assets/comfort.css">
+  <link rel="stylesheet" href="/assets/assistant_panel.css?v=gestao-1">
 </head>
 <body class="comfort-ui">
   <a class="skip-link" href="#mainContent">Pular para o conteúdo</a>
@@ -19,6 +20,10 @@
           <p class="brand-title">AD Balanças e Engenharia</p>
         </div>
         <div class="topbar-actions">
+          <button type="button" class="btn btn-primary assistant-launcher" id="assistant-launcher"
+                  aria-haspopup="dialog" aria-controls="assistant-panel" aria-expanded="false">
+            Falar com o assistente
+          </button>
           <button type="button" class="menu-toggle" id="menuToggle" data-sidebar-toggle aria-controls="siteNav" aria-expanded="false">
             <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
             <span>Menu</span>
@@ -44,25 +49,20 @@
       <nav class="nav">
         <section class="nav-group" data-nav-group="operacao" aria-labelledby="nav-operacao"><h2 class="nav-group-title" id="nav-operacao">Operação</h2>
           <a href="/" aria-label="Hoje" title="Hoje" {% if request.url.path == '/' %}aria-current="page"{% endif %} class="{% if request.url.path == '/' %}active{% endif %}"><span class="nav-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 10.5 12 4l8 6.5V20H4Z"/><path d="M9 20v-6h6v6"/></svg></span><span class="nav-label">Hoje</span></a>
-          <a href="/web/board" aria-label="Tarefas" title="Tarefas" {% if request.url.path.startswith('/web/board') %}aria-current="page"{% endif %} class="{% if request.url.path.startswith('/web/board') %}active{% endif %}"><span class="nav-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg></span><span class="nav-label">Tarefas</span></a>
           <a href="/web/services" aria-label="Serviços" title="Serviços" {% if request.url.path.startswith('/web/services') %}aria-current="page"{% endif %} class="{% if request.url.path.startswith('/web/services') %}active{% endif %}"><span class="nav-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M14.7 6.3a4 4 0 0 0-5 5L3 18v3h3l6.7-6.7a4 4 0 0 0 5-5l-3 3-3-3Z"/></svg></span><span class="nav-label">Serviços</span></a>
-        </section>
-        <section class="nav-group" data-nav-group="comunicacao" aria-labelledby="nav-comunicacao"><h2 class="nav-group-title" id="nav-comunicacao">Comunicação</h2>
-          <a href="/web/mensagens" aria-label="E-mails e mensagens" title="E-mails e mensagens" {% if request.url.path.startswith('/web/mensagens') %}aria-current="page"{% endif %} class="{% if request.url.path.startswith('/web/mensagens') %}active{% endif %}"><span class="nav-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 5h16v14H4Z"/><path d="m4 7 8 6 8-6"/></svg></span><span class="nav-label">E-mails e mensagens</span></a>
-          <a href="/web/promocoes" aria-label="Promoções" title="Promoções" {% if request.url.path.startswith('/web/promocoes') %}aria-current="page"{% endif %} class="{% if request.url.path.startswith('/web/promocoes') %}active{% endif %}"><span class="nav-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 5h16v14H4Z"/><path d="M7 9h10M7 13h7M7 16h4"/><path d="m16 4 1 2 2 .5-2 1-1 2-1-2-2-1 2-.5Z"/></svg></span><span class="nav-label">Promoções</span></a>
-          <a href="/web/assistente" aria-label="Assistente" title="Assistente" {% if request.url.path.startswith('/web/assistente') %}aria-current="page"{% endif %} class="{% if request.url.path.startswith('/web/assistente') %}active{% endif %}"><span class="nav-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 3 14 9l6 2-6 2-2 6-2-6-6-2 6-2Z"/></svg></span><span class="nav-label">Assistente</span></a>
-        </section>
-        <section class="nav-group" data-nav-group="comercial" aria-labelledby="nav-comercial"><h2 class="nav-group-title" id="nav-comercial">Comercial</h2>
-          <a href="/web/crm" aria-label="CRM comercial" title="CRM comercial" {% if request.url.path.startswith('/web/crm') and not request.url.path.startswith('/web/crm/review') %}aria-current="page"{% endif %} class="{% if request.url.path.startswith('/web/crm') and not request.url.path.startswith('/web/crm/review') %}active{% endif %}"><span class="nav-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 3h18v18H3Z M3 10h18 M10 10v11"/></svg></span><span class="nav-label">CRM comercial</span></a>
-          <a href="/web/crm/review" aria-label="Revisar contatos" title="Revisar contatos" {% if request.url.path.startswith('/web/crm/review') %}aria-current="page"{% endif %} class="{% if request.url.path.startswith('/web/crm/review') %}active{% endif %}"><span class="nav-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 4h16v16H4Z M8 12l3 3 5-6"/></svg></span><span class="nav-label">Revisar contatos</span></a>
-          <a href="/web/proposals" aria-label="Propostas" title="Propostas" {% if request.url.path.startswith('/web/proposals') %}aria-current="page"{% endif %} class="{% if request.url.path.startswith('/web/proposals') %}active{% endif %}"><span class="nav-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6 2h9l4 4v16H6Z"/><path d="M14 2v5h5M9 12h7M9 16h7"/></svg></span><span class="nav-label">Propostas</span></a>
-          <a href="/web/clients" aria-label="Clientes" title="Clientes" {% if request.url.path.startswith('/web/clients') %}aria-current="page"{% endif %} class="{% if request.url.path.startswith('/web/clients') %}active{% endif %}"><span class="nav-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="4"/><path d="M2 21c0-4 3-7 7-7s7 3 7 7M16 7h6M19 4v6"/></svg></span><span class="nav-label">Clientes</span></a>
+          <a href="/web/board" aria-label="Tarefas" title="Tarefas" {% if request.url.path.startswith('/web/board') %}aria-current="page"{% endif %} class="{% if request.url.path.startswith('/web/board') %}active{% endif %}"><span class="nav-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg></span><span class="nav-label">Tarefas</span></a>
+          <a href="/web/crm" aria-label="Clientes e contatos" title="Clientes e contatos" {% if request.url.path.startswith('/web/crm') or request.url.path.startswith('/web/clients') %}aria-current="page"{% endif %} class="{% if request.url.path.startswith('/web/crm') or request.url.path.startswith('/web/clients') %}active{% endif %}"><span class="nav-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 3h18v18H3Z M3 10h18 M10 10v11"/></svg></span><span class="nav-label">Clientes e contatos</span></a>
         </section>
         <section class="nav-group" data-nav-group="financeiro" aria-labelledby="nav-financeiro"><h2 class="nav-group-title" id="nav-financeiro">Financeiro</h2>
           <a href="/web/contas-a-receber" aria-label="Contas a receber" title="Contas a receber" {% if request.url.path.startswith('/web/contas-a-receber') %}aria-current="page"{% endif %} class="{% if request.url.path.startswith('/web/contas-a-receber') %}active{% endif %}"><span class="nav-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 3v18M17 7c0-2-2-3-5-3S7 5 7 7s2 3 5 3 5 1 5 3-2 3-5 3-5-1-5-3"/></svg></span><span class="nav-label">Contas a receber</span></a>
           <a href="/web/contas-a-pagar" aria-label="Contas a pagar" title="Contas a pagar" {% if request.url.path.startswith('/web/contas-a-pagar') %}aria-current="page"{% endif %} class="{% if request.url.path.startswith('/web/contas-a-pagar') %}active{% endif %}"><span class="nav-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 3v18M17 7c0-2-2-3-5-3S7 5 7 7s2 3 5 3 5 1 5 3-2 3-5 3-5-1-5-3"/></svg></span><span class="nav-label">Contas a pagar</span></a>
         </section>
-        <section class="nav-group" data-nav-group="administracao" aria-labelledby="nav-administracao"><h2 class="nav-group-title" id="nav-administracao">Administração</h2>
+        <section class="nav-group" data-nav-group="comunicacao" aria-labelledby="nav-comunicacao"><h2 class="nav-group-title" id="nav-comunicacao">Comercial</h2>
+          <a href="/web/proposals" aria-label="Propostas" title="Propostas" {% if request.url.path.startswith('/web/proposals') %}aria-current="page"{% endif %} class="{% if request.url.path.startswith('/web/proposals') %}active{% endif %}"><span class="nav-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6 2h9l4 4v16H6Z"/><path d="M14 2v5h5M9 12h7M9 16h7"/></svg></span><span class="nav-label">Propostas</span></a>
+          <a href="/web/mensagens" aria-label="E-mails" title="E-mails" {% if request.url.path.startswith('/web/mensagens') %}aria-current="page"{% endif %} class="{% if request.url.path.startswith('/web/mensagens') %}active{% endif %}"><span class="nav-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 5h16v14H4Z"/><path d="m4 7 8 6 8-6"/></svg></span><span class="nav-label">E-mails</span></a>
+          <a href="/web/promocoes" aria-label="Campanhas" title="Campanhas" {% if request.url.path.startswith('/web/promocoes') %}aria-current="page"{% endif %} class="{% if request.url.path.startswith('/web/promocoes') %}active{% endif %}"><span class="nav-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 5h16v14H4Z"/><path d="M7 9h10M7 13h7M7 16h4"/><path d="m16 4 1 2 2 .5-2 1-1 2-1-2-2-1 2-.5Z"/></svg></span><span class="nav-label">Campanhas</span></a>
+        </section>
+        <section class="nav-group" data-nav-group="administracao" aria-labelledby="nav-administracao"><h2 class="nav-group-title" id="nav-administracao">Configurações</h2>
           <a href="/import-proposals" aria-label="Importar documentos" title="Importar documentos" {% if request.url.path.startswith('/import-proposals') %}aria-current="page"{% endif %} class="{% if request.url.path.startswith('/import-proposals') %}active{% endif %}"><span class="nav-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5"/><path d="M5 21h14"/></svg></span><span class="nav-label">Importar documentos</span></a>
           <a href="/web/users" aria-label="Usuários" title="Usuários" {% if request.url.path.startswith('/web/users') %}aria-current="page"{% endif %} class="{% if request.url.path.startswith('/web/users') %}active{% endif %}"><span class="nav-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="4"/><path d="M2 21c0-4 3-7 7-7s7 3 7 7M17 11h5M19.5 8.5v5"/></svg></span><span class="nav-label">Usuários</span></a>
         </section>
@@ -103,7 +103,9 @@
   </main>
   </div>
 
+{% include "components/assistant_panel.html" %}
 {% include "components/base_scripts.html" %}
+<script type="module" src="/assets/assistant_panel.js?v=gestao-1"></script>
 
   {% block scripts %}{% endblock %}
 </body>

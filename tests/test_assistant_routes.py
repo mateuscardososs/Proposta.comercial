@@ -22,30 +22,27 @@ class RouteProvider:
         return self.command
 
 
-def test_assistant_page_uses_existing_shell_and_local_warning():
+def test_assistant_uses_same_global_panel_on_regular_and_legacy_pages():
     with TestClient(app) as client:
-        response = client.get("/web/assistente")
+        home = client.get("/")
+        legacy = client.get("/web/assistente")
 
-    assert response.status_code == 200
-    assert response.headers.get("cache-control") == "no-store"
-    assert "Assistente" in response.text
-    assert "Somente neste computador" in response.text
-    assert 'id="assistant-message"' in response.text
-    assert 'id="assistant-send"' in response.text
-    assert 'id="voice-start"' in response.text
-    assert 'id="voice-finish"' not in response.text
-    assert 'id="voice-stop"' in response.text
-    assert 'id="voice-repeat"' in response.text
-    assert 'id="voice-end"' in response.text
-    assert 'src="/assets/assistant_chat.js?v=daily-brief-20261007-1"' in response.text
-    assert 'src="/assets/assistant_voice_bootstrap.js?v=daily-brief-20261007-1"' in response.text
-    assert 'id="assistant-retry"' in response.text
-    assert 'id="voice-level"' in response.text
-    assert 'id="voice-transcript-review"' not in response.text
-    assert 'id="voice-transcript-send"' not in response.text
-    assert "transcrição não é exibida" not in response.text
-    assert 'href="/web/assistente" aria-label="Assistente"' in response.text
-    assert 'class="active"' in response.text
+    assert home.status_code == legacy.status_code == 200
+    assert legacy.headers.get("cache-control") == "no-store"
+    for response in (home, legacy):
+        html = response.text
+        assert "Falar com o assistente" in html
+        assert "Somente neste computador" not in html
+        assert 'aria-controls="assistant-panel"' in html
+        assert html.count('id="assistant-panel"') == 1
+        for element_id in ("assistant-message", "assistant-send", "voice-start", "voice-stop",
+                           "voice-repeat", "voice-end", "assistant-retry", "voice-level",
+                           "voice-transcript-review", "voice-transcript-send"):
+            assert html.count(f'id="{element_id}"') == 1
+        assert html.count('src="/assets/assistant_panel.js') == 1
+        assert 'href="/web/assistente" aria-label="Assistente"' not in html
+    assert "data-assistant-auto-open" not in home.text
+    assert "data-assistant-auto-open" in legacy.text
 
 
 def test_assistant_api_retry_reuses_request_and_updates_existing_reply():

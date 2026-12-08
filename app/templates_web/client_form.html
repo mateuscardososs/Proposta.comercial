@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% block content %}
+{% if client %}<span hidden data-assistant-page-context data-client-id="{{ client.id }}"></span>{% endif %}
 <section class="page-header">
   <div><span class="eyebrow">Comercial · cliente</span>
   <h1 class="page-title">{% if client %}Editar cliente{% else %}Novo cliente{% endif %}</h1>

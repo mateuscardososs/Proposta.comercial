@@ -137,7 +137,7 @@ def test_service_list_shows_current_independent_states_and_detail_links(route_db
     assert f'href="/web/services/{newer_id}"' in response.text
     assert 'href="/web/services" aria-label="Serviços" title="Serviços" aria-current="page" class="active"' in response.text
     assert 'href="/web/services/new"' in response.text
-    assert "<form" not in response.text
+    assert "<form" not in response.text.split("<main", 1)[1].split("</main>", 1)[0]
     assert len(selects) <= 4, f"Lista executou {len(selects)} SELECTs para seis chamados"
 
 
@@ -307,7 +307,7 @@ def test_service_detail_shows_projection_original_correction_and_transition_hist
         assert cells[4].strip() == observation
         assert cells[5].strip() == f"Acao confirmada #{action_id} · Evento #{event_id}"
     assert f'href="/web/board/{task_id}/edit"' in response.text
-    assert "<form" not in response.text
+    assert "<form" not in response.text.split("<main", 1)[1].split("</main>", 1)[0]
     assert len(selects) <= 7, f"Detalhe executou {len(selects)} SELECTs para tres lembretes"
 
 
