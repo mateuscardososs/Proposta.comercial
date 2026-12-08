@@ -764,3 +764,98 @@ def test_edit_audience_preserves_sent_unknown_and_history_in_locked_campaign(db,
     assert db.get(PromotionRecipient, other.id).status == "unknown"
     assert old_recipient.status == "sent"
     assert db.query(PromotionCampaignEvent).count() == 1
+
+
+@pytest.mark.parametrize("remove_first", [False, True])
+def test_audience_can_replace_contact_at_same_address_and_keeps_original_snapshot(db, remove_first):
+    now = datetime(2026, 10, 7)
+    first = _contact(db, email="Caixa@example.test", enabled=True, source="Origem A", consented_at=now)
+    second = _contact(db, email="caixa@example.test", enabled=True, source="Origem B", consented_at=now)
+    first.client.razao_social = "Empresa fictícia A"
+    second.client.razao_social = "Empresa fictícia B"
+    db.commit()
+    campaign = create_campaign_draft(
+        db, request_key="audience-same-address", description="Corrigir envio",
+        subject="Assunto preservado", body="Corpo preservado",
+        image_path="promotions/1/image-v1.png", selected_contact_ids=[first.id],
+    )
+    original_recipient_id = campaign.recipients[0].id
+    url = f"/web/promocoes/{campaign.id}"
+    with TestClient(app) as client:
+        original = _rendered_audience_form(client.get(url), url)
+        form = original
+        if remove_first:
+            assert client.post(f"{url}/audience", data=form, follow_redirects=False).status_code == 303
+            form = _rendered_audience_form(client.get(url), url)
+        assert client.post(f"{url}/audience", data={**form, "contact_ids": [first.id, second.id]}).status_code == 422
+        response = client.post(f"{url}/audience", data={**form, "contact_ids": [second.id]}, follow_redirects=False)
+        assert response.status_code == 303
+        page = client.get(url)
+        updated = _rendered_audience_form(page, url)
+        assert int(updated["revision"]) == int(form["revision"]) + 1
+        assert updated["form_token"] != form["form_token"]
+        assert '<li>Empresa fictícia B · caixa@example.test</li>' in page.text
+        assert "Ver vínculos anteriores" in page.text
+        assert "Empresa fictícia A · Caixa@example.test" in page.text
+
+    db.expire_all()
+    assert (campaign.subject, campaign.body, campaign.image_path) == ("Assunto preservado", "Corpo preservado", "promotions/1/image-v1.png")
+    assert [(r.id, r.contact_id, r.status) for r in campaign.recipients] == [(original_recipient_id, second.id, "pending")]
+    revision_event = db.query(PromotionCampaignEvent).filter_by(campaign_id=campaign.id, revision=campaign.revision).one()
+    assert revision_event.details["replaced_recipients"] == [{
+        "recipient_id": original_recipient_id,
+        "contact_id": first.id,
+        "client_id": first.client_id,
+        "client_name": "Empresa fictícia A",
+        "contact_name": first.name,
+        "email": "Caixa@example.test",
+        "status": "cancelled" if remove_first else "pending",
+    }]
+
+
+@pytest.mark.parametrize(("status", "attempts"), [("sending", 0), ("sent", 0), ("unknown", 0), ("cancelled", 1)])
+def test_audience_never_reassigns_addresses_already_used_in_delivery(db, status, attempts):
+    campaign, first, _second = _audience_campaign(db)
+    replacement = _contact(db, email="FIRST@example.test", enabled=True, source="Origem B", consented_at=datetime(2026, 10, 7))
+    recipient = campaign.recipients[0]
+    recipient.status = status
+    recipient.attempts = attempts
+    db.commit()
+    form = {"form_token": promotion_form_token(f"campaign:{campaign.id}:revision:1"), "revision": "1"}
+    with TestClient(app) as client:
+        response = client.post(f"/web/promocoes/{campaign.id}/audience", data={**form, "contact_ids": [replacement.id]})
+    assert response.status_code == 422
+    db.expire_all()
+    assert (recipient.contact_id, recipient.status, recipient.attempts) == (first.id, status, attempts)
+    assert campaign.revision == 1
+
+
+def test_html_audience_shows_recoverable_conflict_and_validation_messages(db):
+    from starlette.middleware.sessions import SessionMiddleware
+
+    campaign, _first, second = _audience_campaign(db)
+    url = f"/web/promocoes/{campaign.id}"
+    with TestClient(SessionMiddleware(app, secret_key="synthetic-form-session")) as client:
+        original = _rendered_audience_form(client.get(url), url)
+        assert client.post(f"{url}/audience", data=original, follow_redirects=False).status_code == 303
+        headers = {"Accept": "text/html"}
+        stale = client.post(f"{url}/audience", data=original, follow_redirects=False, headers=headers)
+        assert stale.status_code == 303
+        assert stale.headers["location"] == f"{url}#publico"
+        page = client.get(stale.headers["location"])
+        assert 'role="alert"' in page.text
+        assert "A campanha foi atualizada" in page.text
+        current = _rendered_audience_form(page, url)
+
+        second.active = False
+        db.commit()
+        invalid = client.post(
+            f"{url}/audience", data={**current, "contact_ids": [second.id]},
+            follow_redirects=False, headers=headers,
+        )
+        assert invalid.status_code == 303
+        page = client.get(invalid.headers["location"])
+        assert "sem autorização válida" in page.text
+        assert "Salvar público" in page.text
+        assert _rendered_audience_form(page, url) == current
+        assert "sem autorização válida" not in client.get(url).text

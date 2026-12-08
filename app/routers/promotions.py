@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session, joinedload
 
 from app.config import get_settings
 from app.db import get_db
-from app.models import PromotionCampaign, PromotionRecipient
+from app.models import PromotionCampaign, PromotionCampaignEvent, PromotionRecipient
 from app.routers import campaign_contacts, promotion_web_support
 from app.services.promotion_campaign_service import (
     CampaignRevisionConflict,
@@ -85,6 +85,35 @@ def _form_revision(campaign: PromotionCampaign, form, *, required: bool = False)
 def _campaign_error(exc: CampaignValidationError) -> HTTPException:
     code = 409 if isinstance(exc, CampaignRevisionConflict) else 422
     return HTTPException(status_code=code, detail=str(exc))
+
+
+_CAMPAIGN_FORM_FEEDBACK = {
+    "versao": "A campanha foi atualizada. Confira a versão atual antes de continuar.",
+    "dados": "Não foi possível salvar. Confira os dados e a autorização dos destinatários.",
+}
+
+
+def _campaign_form_error(
+    request: Request, campaign_id: int, section: str,
+    exc: CampaignValidationError | HTTPException, *, selected_contact_ids: list[int] | None = None,
+) -> RedirectResponse:
+    error = exc if isinstance(exc, HTTPException) else _campaign_error(exc)
+    if error.status_code not in {409, 422} or "text/html" not in request.headers.get("accept", ""):
+        raise error
+
+    feedback = {"campaign_id": campaign_id, "detail": error.detail, "section": section}
+    # Keep only a bounded list of IDs in the session, never content or attachments.
+    if error.status_code == 422 and selected_contact_ids is not None and len(selected_contact_ids) <= 100:
+        feedback["contact_ids"] = selected_contact_ids
+    session = request.scope.get("session")
+    location = f"/web/promocoes/{campaign_id}"
+    if session is None:
+        # Standalone installations can disable authentication and sessions.
+        notice = "versao" if error.status_code == 409 else "dados"
+        location += f"?aviso={notice}&secao={section}"
+    else:
+        session["promotion_feedback"] = feedback
+    return RedirectResponse(f"{location}#{section}", status_code=status.HTTP_303_SEE_OTHER)
 
 
 async def _read_uploaded_image(upload: object, *, max_bytes: int) -> tuple[bytes, str] | None:
@@ -221,6 +250,24 @@ def promotion_detail(campaign_id: int, request: Request, db: Session = Depends(g
     pending = [recipient for recipient in campaign.recipients if recipient.status == "pending"]
     selected_addresses = {(recipient.contact_id, recipient.email_normalized) for recipient in pending}
     eligible_addresses = {(contact.id, contact.email_normalized) for contact in contacts}
+    selected_ids = {contact_id for contact_id, _email in selected_addresses & eligible_addresses}
+    session = request.scope.get("session", {})
+    feedback = session.get("promotion_feedback")
+    if feedback and feedback.get("campaign_id") == campaign_id:
+        session.pop("promotion_feedback")
+        selected_ids = set(feedback.get("contact_ids", selected_ids))
+    else:
+        fallback = _CAMPAIGN_FORM_FEEDBACK.get(request.query_params.get("aviso", ""))
+        section = request.query_params.get("secao", "publico")
+        if section not in {"conteudo", "publico", "revisar-envio"}:
+            section = "publico"
+        feedback = {"detail": fallback, "section": section} if fallback else None
+    audience_history = (
+        db.query(PromotionCampaignEvent)
+        .filter_by(campaign_id=campaign_id, event_type="audience_edited")
+        .order_by(PromotionCampaignEvent.revision.desc())
+        .all()
+    )
     return _page(
         request,
         "promotion_detail.html",
@@ -229,7 +276,13 @@ def promotion_detail(campaign_id: int, request: Request, db: Session = Depends(g
             "editable": editable,
             "contacts": contacts,
             "pending": pending,
-            "selected_contact_ids": {contact_id for contact_id, _email in selected_addresses & eligible_addresses},
+            "selected_contact_ids": selected_ids,
+            "feedback": feedback,
+            "replaced_recipients": [
+                (event.revision, recipient)
+                for event in audience_history
+                for recipient in event.details.get("replaced_recipients", [])
+            ],
             "has_stale_recipients": editable and bool(selected_addresses - eligible_addresses),
             "send_enabled": campaign_smtp_ready(settings),
             "send_unavailable_reason": "O serviço de envio de campanhas precisa ser configurado." if not campaign_smtp_ready(settings) else "",
@@ -247,15 +300,13 @@ async def edit_campaign_audience(campaign_id: int, request: Request, db: Session
     if campaign is None:
         raise HTTPException(status_code=404, detail="Campanha não encontrada.")
     form = await request.form()
-    revision = _form_revision(campaign, form, required=True)
+    selected = None
     try:
-        update_campaign_audience(
-            db, campaign_id,
-            selected_contact_ids=_selected_contacts(form),
-            expected_revision=revision,
-        )
-    except CampaignValidationError as exc:
-        raise _campaign_error(exc) from exc
+        revision = _form_revision(campaign, form, required=True)
+        selected = _selected_contacts(form)
+        update_campaign_audience(db, campaign_id, selected_contact_ids=selected, expected_revision=revision)
+    except (CampaignValidationError, HTTPException) as exc:
+        return _campaign_form_error(request, campaign_id, "publico", exc, selected_contact_ids=selected)
     return RedirectResponse(f"/web/promocoes/{campaign_id}#publico", status_code=status.HTTP_303_SEE_OTHER)
 
 
@@ -264,11 +315,11 @@ async def edit_campaign(campaign_id: int, request: Request, db: Session = Depend
     campaign = db.query(PromotionCampaign).filter_by(id=campaign_id).one_or_none()
     if campaign is None:
         raise HTTPException(status_code=404, detail="Campanha não encontrada.")
-    if campaign.status not in {"draft", "generation_failed"}:
-        raise HTTPException(status_code=422, detail="Campanha bloqueada para edição após início do envio.")
     form = await request.form()
-    revision = _form_revision(campaign, form)
     try:
+        revision = _form_revision(campaign, form)
+        if campaign.status not in {"draft", "generation_failed"}:
+            raise CampaignValidationError("Campanha bloqueada para edição após início do envio.")
         upload = await _read_uploaded_image(
             form.get("replacement_image"), max_bytes=settings.promotion_max_reference_image_bytes
         )
@@ -295,8 +346,8 @@ async def edit_campaign(campaign_id: int, request: Request, db: Session = Depend
             image_path=current_image,
             image_mime=image_mime,
         )
-    except CampaignValidationError as exc:
-        raise _campaign_error(exc) from exc
+    except (CampaignValidationError, HTTPException) as exc:
+        return _campaign_form_error(request, campaign_id, "conteudo", exc)
     return RedirectResponse(f"/web/promocoes/{campaign.id}", status_code=status.HTTP_303_SEE_OTHER)
 
 
@@ -305,11 +356,11 @@ async def regenerate_campaign_image(campaign_id: int, request: Request, db: Sess
     campaign = db.query(PromotionCampaign).filter_by(id=campaign_id).one_or_none()
     if campaign is None:
         raise HTTPException(status_code=404, detail="Campanha não encontrada.")
-    if campaign.status not in {"draft", "generation_failed"}:
-        raise HTTPException(status_code=422, detail="Campanha bloqueada para edição após início do envio.")
     form = await request.form()
-    revision = _form_revision(campaign, form)
     try:
+        revision = _form_revision(campaign, form)
+        if campaign.status not in {"draft", "generation_failed"}:
+            raise CampaignValidationError("Campanha bloqueada para edição após início do envio.")
         reference = await _read_uploaded_image(form.get("reference_image"), max_bytes=settings.promotion_max_reference_image_bytes)
         generator_factory = getattr(request.app.state, "promotion_generator_factory", None)
         generator = generator_factory() if callable(generator_factory) else GeminiPromotionGenerator(settings)
@@ -338,8 +389,8 @@ async def regenerate_campaign_image(campaign_id: int, request: Request, db: Sess
         )
     except PromotionGenerationError as exc:
         raise HTTPException(status_code=503, detail=f"Não foi possível gerar a imagem ({exc.code}).") from exc
-    except CampaignValidationError as exc:
-        raise _campaign_error(exc) from exc
+    except (CampaignValidationError, HTTPException) as exc:
+        return _campaign_form_error(request, campaign_id, "conteudo", exc)
     return RedirectResponse(f"/web/promocoes/{campaign.id}", status_code=status.HTTP_303_SEE_OTHER)
 
 
@@ -349,9 +400,9 @@ async def confirm_send_campaign(campaign_id: int, request: Request, db: Session 
     campaign = db.query(PromotionCampaign).filter_by(id=campaign_id).one_or_none()
     if campaign is None:
         raise HTTPException(status_code=404, detail="Campanha não encontrada.")
-    revision = _form_revision(campaign, form)
     confirmation = str(form.get("confirmation", ""))
     try:
+        revision = _form_revision(campaign, form)
         mailer = SmtpCampaignMailer(settings, settings.output_dir) if campaign_smtp_ready(settings) else None
         campaign = confirm_and_send_campaign(
             db,
@@ -363,8 +414,8 @@ async def confirm_send_campaign(campaign_id: int, request: Request, db: Session 
         )
     except CampaignSendUnavailable as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
-    except CampaignValidationError as exc:
-        raise _campaign_error(exc) from exc
+    except (CampaignValidationError, HTTPException) as exc:
+        return _campaign_form_error(request, campaign_id, "revisar-envio", exc)
     return RedirectResponse(f"/web/promocoes/{campaign.id}", status_code=status.HTTP_303_SEE_OTHER)
 
 
@@ -374,9 +425,9 @@ async def cancel_promotion_campaign(campaign_id: int, request: Request, db: Sess
     if campaign is None:
         raise HTTPException(status_code=404, detail="Campanha não encontrada.")
     form = await request.form()
-    revision = _form_revision(campaign, form)
     try:
+        revision = _form_revision(campaign, form)
         campaign = cancel_campaign(db, campaign_id=campaign_id, expected_revision=revision)
-    except CampaignValidationError as exc:
-        raise _campaign_error(exc) from exc
+    except (CampaignValidationError, HTTPException) as exc:
+        return _campaign_form_error(request, campaign_id, "revisar-envio", exc)
     return RedirectResponse(f"/web/promocoes/{campaign.id}", status_code=status.HTTP_303_SEE_OTHER)

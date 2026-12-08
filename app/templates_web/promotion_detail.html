@@ -12,6 +12,8 @@
   <div class="actions"><a class="btn btn-secondary" href="/web/promocoes">Voltar às campanhas</a></div>
 </section>
 
+{% if feedback and not editable and feedback.section != "conteudo" %}<p class="alert alert-warning" role="alert">{{ feedback.detail }}</p>{% endif %}
+
 {% if campaign.status == "generation_failed" %}
 <p class="alert alert-warning" role="status">A preparação ficou incompleta. Você pode editar o texto e adicionar uma imagem.</p>
 {% endif %}
@@ -26,6 +28,7 @@
 
 <section class="card communication-card" id="conteudo" aria-labelledby="campaign-content">
   <h2 class="card-title" id="campaign-content">{{ "Conferir conteúdo" if editable else "Conteúdo da campanha" }}</h2>
+  {% if feedback and feedback.section == "conteudo" %}<p class="alert alert-warning" role="alert">{{ feedback.detail }}</p>{% endif %}
   <div class="campaign-preview">
     <div>
       <h3>Texto do e-mail</h3>
@@ -38,7 +41,7 @@
     </div>
   </div>
   {% if editable %}
-  <details class="communication-disclosure">
+  <details class="communication-disclosure"{% if feedback and feedback.section == "conteudo" %} open{% endif %}>
     <summary>Editar texto ou substituir imagem</summary>
     <form method="post" action="{{ campaign_url }}/edit" enctype="multipart/form-data" class="communication-form">
       {{ credentials(form_token, campaign.revision) }}
@@ -69,6 +72,7 @@
 {% if editable %}
 <section class="card communication-card" id="publico" aria-labelledby="campaign-audience">
   <h2 class="card-title" id="campaign-audience">Selecionar público</h2>
+  {% if feedback and feedback.section == "publico" %}<p class="alert alert-warning" role="alert">{{ feedback.detail }}</p>{% endif %}
   {% if pending %}
   <ul class="campaign-addresses">
     {% for recipient in pending %}<li>{{ recipient.client_name_snapshot }} · {{ recipient.email_snapshot }}</li>{% endfor %}
@@ -77,7 +81,7 @@
   {% if has_stale_recipients %}
   <p class="alert alert-warning" role="status">Alguns destinatários mudaram de endereço ou perderam a autorização. Confira a lista atual e salve o público antes do envio.</p>
   {% endif %}
-  <details class="communication-disclosure"{% if not pending or has_stale_recipients %} open{% endif %}>
+  <details class="communication-disclosure"{% if not pending or has_stale_recipients or (feedback and feedback.section == "publico") %} open{% endif %}>
     <summary>Editar destinatários</summary>
     <form method="post" action="{{ campaign_url }}/audience" class="communication-form">
       {{ credentials(form_token, campaign.revision) }}
@@ -89,6 +93,7 @@
 
 <section class="card communication-card" id="revisar-envio" aria-labelledby="campaign-review">
   <h2 class="card-title" id="campaign-review">Revisar envio</h2>
+  {% if feedback and feedback.section == "revisar-envio" %}<p class="alert alert-warning" role="alert">{{ feedback.detail }}</p>{% endif %}
   <ul class="campaign-checklist">
     <li>{{ "Assunto e texto preenchidos" if campaign.subject and campaign.body else "Preencha o assunto e o texto" }}</li>
     <li>{{ "Imagem adicionada" if campaign.image_path else "Adicione uma imagem" }}</li>
@@ -136,5 +141,15 @@
     </ul>
   </details>
   {% elif not editable %}<p>Nenhum destinatário registrado.</p>{% endif %}
+  {% if replaced_recipients %}
+  <details class="communication-disclosure">
+    <summary>Ver vínculos anteriores</summary>
+    <ul class="campaign-addresses">
+      {% for revision, recipient in replaced_recipients %}
+      <li>{{ recipient.client_name }} · {{ recipient.email }} <span class="muted">(vínculo alterado na revisão {{ revision }})</span></li>
+      {% endfor %}
+    </ul>
+  </details>
+  {% endif %}
 </section>
 {% endblock %}

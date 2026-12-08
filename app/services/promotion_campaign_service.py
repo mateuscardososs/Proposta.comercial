@@ -121,17 +121,19 @@ def _validate_selected_contacts(db: Session, selected_contact_ids: list[int]) ->
     return contacts
 
 
+def _contact_snapshot(contact: ClientCampaignContact) -> dict[str, int | str]:
+    return {
+        "contact_id": contact.id,
+        "client_id": contact.client_id,
+        "client_name_snapshot": contact.client.razao_social,
+        "contact_name_snapshot": contact.name,
+        "email_snapshot": contact.email,
+        "email_normalized": contact.email_normalized,
+    }
+
+
 def _snapshot_recipient(campaign: PromotionCampaign, contact: ClientCampaignContact) -> PromotionRecipient:
-    return PromotionRecipient(
-        campaign_id=campaign.id,
-        contact_id=contact.id,
-        client_id=contact.client_id,
-        client_name_snapshot=contact.client.razao_social,
-        contact_name_snapshot=contact.name,
-        email_snapshot=contact.email,
-        email_normalized=contact.email_normalized,
-        status="pending",
-    )
+    return PromotionRecipient(campaign_id=campaign.id, status="pending", **_contact_snapshot(contact))
 
 
 def lock_campaign_revision(
@@ -312,32 +314,45 @@ def update_campaign_audience(
     contacts = _validate_selected_contacts(db, selected_contact_ids)
     chosen = {contact.email_normalized: contact for contact in contacts}
     recipients = {recipient.email_normalized: recipient for recipient in campaign.recipients}
-    previous = {email for email, recipient in recipients.items() if recipient.status == "pending"}
-    for email, contact in chosen.items():
-        recipient = recipients.get(email)
-        if recipient is not None and (
-            recipient.contact_id != contact.id
-            or recipient.status not in {"pending", "cancelled"}
-            or recipient.attempts
-        ):
-            raise CampaignValidationError(
-                "Um endereço selecionado já pertence a outro registro desta campanha. Revise os contatos."
-            )
+    previous = {
+        email: recipient.contact_id for email, recipient in recipients.items() if recipient.status == "pending"
+    }
+    for email, recipient in recipients.items():
+        if email in chosen and (recipient.status not in {"pending", "cancelled", "suppressed"} or recipient.attempts):
+            raise CampaignValidationError("Um endereço selecionado já tem registro de entrega nesta campanha.")
+        if email in previous and recipient.attempts:
+            raise CampaignValidationError("O público não pode ser editado depois de uma tentativa de envio.")
 
-    if previous == chosen.keys():
+    if previous == {email: contact.id for email, contact in chosen.items()}:
         return campaign
 
-    for email in previous - chosen.keys():
+    for email in previous.keys() - chosen.keys():
         recipient = recipients[email]
         recipient.status = "cancelled"
         recipient.error_code = "removed_from_audience"
-    for email in chosen.keys() - previous:
-        if email in recipients:
-            recipient = recipients[email]
-            recipient.status = "pending"
-            recipient.error_code = ""
-        else:
-            db.add(_snapshot_recipient(campaign, chosen[email]))
+
+    replaced = []
+    for email, contact in chosen.items():
+        recipient = recipients.get(email)
+        if recipient is None:
+            db.add(_snapshot_recipient(campaign, contact))
+            continue
+        if recipient.contact_id != contact.id:
+            # The table keeps one row per address. Audit the previous identity
+            # before reusing that row for an authorized contact.
+            replaced.append({
+                "recipient_id": recipient.id,
+                "contact_id": recipient.contact_id,
+                "client_id": recipient.client_id,
+                "client_name": recipient.client_name_snapshot,
+                "contact_name": recipient.contact_name_snapshot,
+                "email": recipient.email_snapshot,
+                "status": recipient.status,
+            })
+            for field, value in _contact_snapshot(contact).items():
+                setattr(recipient, field, value)
+        recipient.status = "pending"
+        recipient.error_code = ""
 
     campaign.revision += 1
     campaign.confirmed_at = None
@@ -348,8 +363,9 @@ def update_campaign_audience(
         event_type="audience_edited",
         details={
             "previous_revision": expected_revision,
-            "previous_contact_ids": sorted(recipients[email].contact_id for email in previous if recipients[email].contact_id is not None),
+            "previous_contact_ids": sorted(contact_id for contact_id in previous.values() if contact_id is not None),
             "contact_ids": sorted(contact.id for contact in contacts),
+            "replaced_recipients": replaced,
         },
     )
     db.commit()
