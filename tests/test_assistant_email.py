@@ -21,7 +21,7 @@ def test_capability_registry_distinguishes_disabled_and_available_email():
     assert disabled.get("email_read").state == "not_configured"
     assert simulated.get("email_read").state == "available"
     assert simulated.get("email_send").state == "not_implemented"
-    assert simulated.get("finance_write").state == "not_implemented"
+    assert simulated.get("finance_write").state == "available"
 
 
 def test_synthetic_reader_filters_today_and_preserves_seen_flags():

@@ -271,6 +271,59 @@ class CorrectServiceReportCommand(BaseModel):
         return self
 
 
+class FinanceQueryCommand(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    tool: Literal["consultar_financeiro"] = "consultar_financeiro"
+    tipo: Literal["pagar", "receber"] | None = None
+    periodo: Literal["hoje", "amanha", "semana", "mes", "todos"] | None = None
+    status: Literal["pendente", "pago", "atrasado", "todos"] | None = None
+    contraparte: str | None = Field(default=None, max_length=255)
+
+
+class FinanceDraftFields(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    tipo: Literal["pagar", "receber"] | None = None
+    valor: str | None = Field(default=None, max_length=32, description="Valor exatamente como informado.")
+    descricao: str | None = Field(default=None, max_length=255)
+    contraparte: str | None = Field(default=None, max_length=255, description="Nome do cliente ou fornecedor citado.")
+    vencimento: str | None = Field(default=None, max_length=80, description="Data como foi falada.")
+    data_pagamento: str | None = Field(default=None, max_length=80, description="Data efetiva da baixa como foi falada.")
+    lancamento_id: int | None = Field(default=None, ge=1)
+
+
+class PrepareLancamentoCommand(FinanceDraftFields):
+    tool: Literal["preparar_lancamento"] = "preparar_lancamento"
+
+
+class CorrectLancamentoCommand(FinanceDraftFields):
+    tool: Literal["corrigir_lancamento"] = "corrigir_lancamento"
+
+
+class SettleLancamentoCommand(FinanceDraftFields):
+    tool: Literal["registrar_recebimento_pagamento"] = "registrar_recebimento_pagamento"
+
+
+class PrepareServiceProposalCommand(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    tool: Literal["preparar_proposta_servico"] = "preparar_proposta_servico"
+    service_call_id: int | None = Field(default=None, ge=1)
+    client_name: str | None = Field(default=None, max_length=255)
+    subject: str | None = Field(default=None, max_length=255)
+
+
+class AssistantPageContext(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    client_id: int | None = Field(default=None, gt=0, strict=True)
+    service_call_id: int | None = Field(default=None, gt=0, strict=True)
+    lancamento_id: int | None = Field(default=None, gt=0, strict=True)
+    proposal_id: int | None = Field(default=None, gt=0, strict=True)
+    email_id: int | None = Field(default=None, gt=0, strict=True)
+
+
 AssistantCommand = Annotated[
     TaskQueryCommand
     | EmailQueryCommand
@@ -285,7 +338,12 @@ AssistantCommand = Annotated[
     | ServiceDraftCorrectionCommand
     | ServiceReminderDraftCommand
     | PrepareServiceReportCommand
-    | CorrectServiceReportCommand,
+    | CorrectServiceReportCommand
+    | FinanceQueryCommand
+    | PrepareLancamentoCommand
+    | CorrectLancamentoCommand
+    | SettleLancamentoCommand
+    | PrepareServiceProposalCommand,
     Field(discriminator="tool"),
 ]
 assistant_command_adapter = TypeAdapter(AssistantCommand)
@@ -299,6 +357,9 @@ class AssistantReply(BaseModel):
     spoken_message: str | None = None
     action_id: int | None = None
     confirmation_token: str | None = None
+    action_type: Literal['create_lancamento', 'settle_lancamento'] | None = None
+    lancamento_id: int | None = None
+    lancamento_url: str | None = None
     task_id: int | None = None
     task_url: str | None = None
     task_urls: list[str] = Field(default_factory=list)
@@ -337,6 +398,7 @@ class AssistantMessageRequest(BaseModel):
     message: str = Field(min_length=1, max_length=4000)
     request_id: str = Field(min_length=1, max_length=100)
     conversation_id: int | None = Field(default=None, ge=1)
+    page_context: AssistantPageContext | None = None
     retry: bool = False
     source: Literal["text", "voice"] = "text"
 

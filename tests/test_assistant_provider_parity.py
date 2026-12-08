@@ -55,6 +55,13 @@ VALID_ARGUMENTS: dict[str, dict[str, object]] = {
     },
     "criar_tarefa": {"title": "Revisar proposta", "due_date": "amanhã", "client": "Alfa"},
     "corrigir_tarefa": {"title": "Revisar relatório"},
+    "preparar_relatorio_tecnico": {"service_call_id": 7},
+    "corrigir_previa_relatorio_tecnico": {"equipment": "Balança teste"},
+    "consultar_financeiro": {"tipo": "pagar", "periodo": "amanha"},
+    "preparar_lancamento": {"tipo": "pagar", "valor": "125,50", "vencimento": "amanhã"},
+    "corrigir_lancamento": {"valor": "140,00"},
+    "registrar_recebimento_pagamento": {"lancamento_id": 7, "data_pagamento": "ontem"},
+    "preparar_proposta_servico": {"service_call_id": 7},
     "confirmar_acao": {},
     "cancelar_acao": {},
     "fora_do_escopo": {"message": "Não posso executar isso."},
@@ -131,7 +138,7 @@ def test_gemini_and_ollama_expose_identical_complete_tool_contracts():
 
     expected_names = {name for name, _description, _contract in TOOL_DEFINITIONS}
     assert set(ollama_tools) == set(gemini_tools) == expected_names
-    assert len(expected_names) == 14
+    assert expected_names == set(VALID_ARGUMENTS)
     assert all(isinstance(schema, dict) and schema.get("type") == "object" for schema in gemini_tools.values())
     service_fields = {
         "equipment", "reported_problem", "analysis", "work_performed", "return_on",
@@ -332,3 +339,23 @@ def test_service_event_tool_uses_existing_confirmation_and_idempotent_service_ad
     event = db.query(ServiceEvent).one()
     assert event.event_type == "inspection"
     assert db.query(Task).count() == 0
+
+
+@pytest.mark.parametrize("provider_name", PROVIDERS)
+def test_financial_tools_have_grounded_instructions_for_both_providers(provider_name):
+    captured = []
+    provider = _make_provider(
+        provider_name, [_http_response(provider_name, "consultar_financeiro", {})], captured,
+    )
+    provider.interpret(
+        [ProviderMessage(role="user", content="Quais contas vencem hoje?")],
+        today=TODAY, timezone="America/Recife", allowed_tools={"consultar_financeiro"},
+    )
+    if provider_name == "gemini":
+        instruction = captured[0]["systemInstruction"]["parts"][0]["text"]
+    else:
+        instruction = captured[0]["messages"][0]["content"]
+    assert "registrar_recebimento_pagamento" in instruction
+    assert "pagamento bancário" in instruction
+    assert "corrigir_lancamento" in instruction
+    assert "preparar_proposta_servico" in instruction

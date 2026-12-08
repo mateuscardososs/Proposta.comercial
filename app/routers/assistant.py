@@ -160,11 +160,14 @@ def _service(
     db: Session,
     provider: AssistantProvider | None = None,
     email_reader: EmailReader | None = None,
+    *,
+    actor_id: int | None = None,
 ) -> AssistantService:
     settings = get_settings()
     return AssistantService(
         db,
         provider,
+        actor_id=actor_id,
         timezone=settings.assistant_timezone,
         context_messages=settings.assistant_context_messages,
         request_lease_seconds=settings.assistant_request_lease_seconds,
@@ -353,20 +356,27 @@ async def assistant_voice_speech(
     )
 
 
+def _actor_id(request: Request) -> int | None:
+    user = getattr(request.state, "user", None)
+    return user.id if user else None
+
+
 @router.post("/api/assistant/messages", response_model=AssistantReply)
 def assistant_message(
     payload: AssistantMessageRequest,
+    request: Request,
     db: Session = Depends(get_db),
     provider: AssistantProvider = Depends(get_assistant_provider),
     email_reader: EmailReader | None = Depends(get_email_reader),
 ) -> AssistantReply:
     try:
-        return _service(db, provider, email_reader).handle_message(
+        return _service(db, provider, email_reader, actor_id=_actor_id(request)).handle_message(
             message=payload.message,
             request_id=payload.request_id,
             conversation_id=payload.conversation_id,
             retry=payload.retry,
             source=payload.source,
+            page_context=payload.page_context,
         )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
@@ -378,10 +388,11 @@ def assistant_message(
 )
 def assistant_history(
     conversation_id: int,
+    request: Request,
     db: Session = Depends(get_db),
 ) -> AssistantHistory:
     try:
-        messages = _service(db).get_history(conversation_id)
+        messages = _service(db, actor_id=_actor_id(request)).get_history(conversation_id)
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     return AssistantHistory(conversation_id=conversation_id, messages=messages)
@@ -391,10 +402,11 @@ def assistant_history(
 def assistant_confirm(
     action_id: int,
     payload: AssistantConfirmationRequest,
+    request: Request,
     db: Session = Depends(get_db),
 ) -> AssistantReply:
     try:
-        return _service(db).confirm_action(action_id, payload.confirmation_token)
+        return _service(db, actor_id=_actor_id(request)).confirm_action(action_id, payload.confirmation_token)
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
 
@@ -403,10 +415,11 @@ def assistant_confirm(
 def assistant_cancel(
     action_id: int,
     payload: AssistantConfirmationRequest,
+    request: Request,
     db: Session = Depends(get_db),
 ) -> AssistantReply:
     try:
-        return _service(db).cancel_action(action_id, payload.confirmation_token)
+        return _service(db, actor_id=_actor_id(request)).cancel_action(action_id, payload.confirmation_token)
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
 

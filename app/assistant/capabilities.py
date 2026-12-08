@@ -44,10 +44,13 @@ class CapabilityRegistry:
                 name="email_send", state="not_implemented", detail="Envio de e-mail nao implementado."
             ),
             "finance_read": Capability(
-                name="finance_read", state="not_implemented", read_only=True, detail="Consulta financeira nao implementada."
+                name="finance_read", state="available", read_only=True, detail="Consulta contas locais a pagar e a receber."
             ),
             "finance_write": Capability(
-                name="finance_write", state="not_implemented", detail="Alteracao financeira nao implementada."
+                name="finance_write", state="available", detail="Prepara contas e baixas administrativas com prévia e confirmação."
+            ),
+            "service_proposal": Capability(
+                name="service_proposal", state="available", read_only=True, detail="Prepara o formulário de orçamento do chamado."
             ),
             "document_write": Capability(
                 name="document_write", state="available", detail="Relatório técnico de serviço concluído, com prévia e confirmação explícita."

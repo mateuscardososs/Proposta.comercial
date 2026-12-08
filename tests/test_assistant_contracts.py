@@ -126,7 +126,9 @@ def test_service_capabilities_are_available_with_confirmation_for_writes():
     document = registry.get("document_write")
     assert document.state == "available"
     assert "confirmação" in document.detail.casefold()
-    for name in ("finance_write", "email_send", "tax_issue"):
+    assert registry.get("finance_read").read_only
+    assert registry.get("finance_write").state == "available"
+    for name in ("email_send", "tax_issue"):
         assert registry.get(name).state != "available"
 
 

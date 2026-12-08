@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session, joinedload
 
 from app.assistant.dates import normalize_text
 from app.assistant.entity_resolution import AssistantEntityResolver
-from app.models import ServiceCall
+from app.models import Client, ServiceCall
 
 if TYPE_CHECKING:
     from app.assistant.contracts import AssistantPageContext, PrepareServiceProposalCommand
@@ -40,6 +40,16 @@ def prepare_service_proposal(
     """Return an existing form link only after resolving a single verified service call."""
     normalized = " ".join(normalize_text(text).split())
     client_name = _grounded_phrase(command.client_name, normalized)
+    mentioned_clients = {
+        name for (name,) in db.query(Client.razao_social).yield_per(100)
+        if _grounded_phrase(name, normalized)
+    }
+    if len(mentioned_clients) > 1:
+        return "Qual dos clientes mencionados devo usar para preparar a proposta?", None
+    if mentioned_clients:
+        client_name = next(iter(mentioned_clients))
+    elif not client_name and re.search(r"\b(?:cliente|empresa)\s+(?!da tela|atual|selecionad)\w+", normalized):
+        return "Confirme o nome do cliente antes de preparar a proposta.", None
     subject = _grounded_phrase(command.subject, normalized)
     client, question = AssistantEntityResolver(db).client(client_name) if client_name else (None, None)
     if question:

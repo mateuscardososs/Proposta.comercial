@@ -149,7 +149,14 @@ def validate_execution_claims(
         raise ValueError("A resposta alegou registro de servico sem resultado confirmado.")
 
     unsupported_action_patterns = (
-        r"\b(?:marquei|registrei|lancei)\b.{0,50}\b(?:conta|pagamento|financeiro)\b",
+        r"\b(?:marquei|registrei|lancei|baixei|criei|salvei|cadastrei|confirmei|paguei)\b"
+        r".{0,50}\b(?:contas?|lancamentos?|baixas?|pagamentos?|recebimentos?|financeiro)\b",
+        r"\b(?:contas?|lancamentos?|baixas?|pagamentos?|recebimentos?)\b.{0,50}"
+        r"\b(?:criad[oa]s?|registrad[oa]s?|cadastrad[oa]s?|baixad[oa]s?|confirmad[oa]s?)\b",
+        r"\b(?:encontrei|localizei|consultei|verifiquei)\b.{0,60}"
+        r"\b(?:contas?|lancamentos?|pagamentos?|recebimentos?)\b",
+        r"\b(?:gerei|criei|emiti)\b.{0,50}\b(?:propostas?|orcamentos?)\b",
+        r"\b(?:propostas?|orcamentos?)\b.{0,50}\b(?:foi|foram)\s+(?:gerad[oa]s?|criad[oa]s?|emitid[oa]s?)\b",
         r"\b(?:emiti|gerei)\b.{0,50}\b(?:nota fiscal|nf ?e)\b",
         r"\b(?:enviei|encaminhei)\b.{0,50}\b(?:e[- ]?mail|mensagem)\b",
         r"\b(?:alterei|atualizei|salvei)\b.{0,50}\b(?:documento|relatorio|proposta)\b",

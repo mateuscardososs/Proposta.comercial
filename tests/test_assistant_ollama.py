@@ -831,17 +831,22 @@ def test_ollama_accepts_one_validated_single_tool_call():
     assert isinstance(payload, dict)
     assert "format" not in payload
     assert {tool["function"]["name"] for tool in payload["tools"]} == {
-            "consultar_tarefas",
-            "consultar_emails",
+        "consultar_tarefas",
+        "consultar_emails",
         "criar_tarefa",
         "corrigir_tarefa",
         "confirmar_acao",
         "cancelar_acao",
-            "fora_do_escopo",
-            "responder_conversa",
-            "preparar_relatorio_tecnico",
-            "corrigir_previa_relatorio_tecnico",
-        }
+        "fora_do_escopo",
+        "responder_conversa",
+        "preparar_relatorio_tecnico",
+        "corrigir_previa_relatorio_tecnico",
+        "consultar_financeiro",
+        "preparar_lancamento",
+        "corrigir_lancamento",
+        "registrar_recebimento_pagamento",
+        "preparar_proposta_servico",
+    }
 
 
 def test_ollama_repairs_a_text_response_once_by_requiring_a_tool_call():

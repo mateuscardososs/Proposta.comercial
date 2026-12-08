@@ -16,17 +16,24 @@ from sqlalchemy import update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.assistant.finance import FinanceAdapter
+from app.assistant.page_context import validate_page_context
+from app.assistant.proposals import prepare_service_proposal
 from app.assistant import evidence as _evidence
-from app.assistant import day_presentation, document_presentation, intent_routing
+from app.assistant import day_presentation, document_presentation, finance_actions, intent_routing
 from app.assistant.capabilities import CapabilityRegistry
 from app.assistant.contracts import (
     AssistantMessageView,
+    AssistantPageContext,
     AssistantReply,
     CancelActionCommand,
     ConfirmActionCommand,
     ConversationCommand,
     CorrectServiceReportCommand,
     EmailQueryCommand,
+    FinanceDraftFields,
+    FinanceQueryCommand,
+    PrepareServiceProposalCommand,
     PrepareServiceReportCommand,
     ServiceDraftCorrectionCommand,
     ServiceEventDraftCommand,
@@ -72,6 +79,7 @@ from app.models import (
     AssistantMessage,
     AssistantRequest,
     Client,
+    InboxEmail,
     Task,
     User,
 )
@@ -103,6 +111,8 @@ FOLLOW_UP_TOOLS = {
 }
 
 INITIAL_TOOLS = {
+    "consultar_financeiro", "preparar_lancamento", "registrar_recebimento_pagamento",
+    "preparar_proposta_servico",
     "responder_conversa",
     "consultar_tarefas",
     "consultar_emails",
@@ -130,6 +140,7 @@ class AssistantService:
         provider: AssistantProvider | None,
         *,
         now: Callable[[], datetime] | None = None,
+        actor_id: int | None = None,
         timezone: str = "America/Recife",
         context_messages: int = 12,
         request_lease_seconds: int = 120,
@@ -145,6 +156,7 @@ class AssistantService:
     ) -> None:
         self.db = db
         self.provider = provider
+        self.actor_id = actor_id
         self.timezone_name = timezone
         self.timezone = ZoneInfo(timezone)
         self.now = now or (lambda: datetime.now(self.timezone))
@@ -188,6 +200,7 @@ class AssistantService:
         conversation_id: int | None = None,
         retry: bool = False,
         source: str = "text",
+        page_context: AssistantPageContext | None = None,
     ) -> AssistantReply:
         clean_message = message.strip()
         clean_request_id = request_id.strip()
@@ -200,21 +213,25 @@ class AssistantService:
         if not clean_request_id or len(clean_request_id) > 100:
             raise ValueError("Identificador de requisicao invalido.")
 
-        cached = self._cached_reply(clean_request_id)
-        if cached is not None and not (retry and cached.retryable):
-            return cached
-
+        page_context = page_context or AssistantPageContext()
         claimed_request = self._claim_or_create_request(
             message=clean_message,
             request_id=clean_request_id,
             conversation_id=conversation_id,
             retry=retry,
             source=source,
+            page_context=page_context.model_dump(exclude_none=True),
         )
         if isinstance(claimed_request, AssistantReply):
             return claimed_request
         conversation = claimed_request
 
+        try:
+            context = validate_page_context(self.db, page_context)
+        except ValueError as exc:
+            return self._save_reply(clean_request_id, AssistantReply(
+                conversation_id=conversation.id, kind="clarification", message=str(exc),
+            ))
         current_date = self._local_now().date()
         tool_results: list[ProviderToolResult] = []
         provider_inferences: list[ProviderInferenceTrace] = []
@@ -226,11 +243,28 @@ class AssistantService:
         try:
             direct_control = self._direct_control_command(clean_message)
             command = direct_control
-            if command is None and self._direct_document_query(clean_message):
+            if (intent_routing.restricted_operation(clean_message)
+                    and not intent_routing.explicit_task(clean_message)
+                    and not self._request_targets_email_read(clean_message)):
+                command = UnsupportedCommand(message=(
+                    "O pedido ficou pendente. Posso preparar separadamente um lançamento, uma baixa "
+                    "administrativa já realizada ou um formulário de orçamento. Pagamento bancário, "
+                    "envio, exclusão e emissão fiscal exigem outro fluxo."
+                ))
+            if command is None and intent_routing.compound_financial_or_proposal_request(clean_message):
+                reply = AssistantReply(
+                    conversation_id=conversation.id,
+                    kind="clarification",
+                    message="As etapas ficaram pendentes. Qual operação você quer tratar primeiro?",
+                )
+            if command is None and reply is None and self._direct_document_query(clean_message):
                 reply = self._execute_document_query(conversation.id, clean_message)
-            if command is None and self._direct_daily_brief_request(clean_message):
-                if reply is None:
-                    reply = self._execute_daily_brief(conversation.id)
+            if (
+                command is None and reply is None
+                and self._direct_daily_brief_request(clean_message)
+                and not self._direct_schedule_save_request(clean_message)
+            ):
+                reply = self._execute_daily_brief(conversation.id)
             if (
                 command is None
                 and reply is None
@@ -242,19 +276,17 @@ class AssistantService:
                         "A leitura de e-mail está implementada, mas não está configurada neste ambiente. Nenhuma caixa foi consultada."
                     )
                 )
-            if command is None and reply is None:
-                command = self._direct_pending_client_correction(
-                    conversation.id,
-                    clean_message,
-                )
-            if command is None and reply is None:
-                command = self._direct_pending_date_correction(
-                    conversation.id,
-                    clean_message,
-                )
+            operational_request = (
+                intent_routing.financial_subject(clean_message)
+                or intent_routing.proposal_preparation(clean_message)
+            ) and not intent_routing.explicit_task(clean_message)
+            if command is None and reply is None and not operational_request:
+                command = self._direct_pending_client_correction(conversation.id, clean_message)
+                if command is None:
+                    command = self._direct_pending_date_correction(conversation.id, clean_message)
             if command is None and reply is None:
                 command = self._direct_email_task_command(clean_message)
-            if command is None and self._direct_schedule_save_request(clean_message):
+            if command is None and reply is None and self._direct_schedule_save_request(clean_message):
                 reply = self._prepare_daily_schedule_snapshot(conversation.id, clean_request_id, current_date)
             if command is None and reply is None:
                 command = self._direct_task_create(conversation.id, clean_message)
@@ -347,8 +379,11 @@ class AssistantService:
                 if self.capabilities.get("email_read").state != "available":
                     initial_tools.discard("consultar_emails")
                 if pending_action is not None:
-                    initial_tools.discard("criar_tarefa")
-                    if pending_action.action_type == "generate_service_report":
+                    if not intent_routing.explicit_task(clean_message):
+                        initial_tools.discard("criar_tarefa")
+                    if pending_action.action_type in finance_actions.FINANCE_ACTIONS:
+                        initial_tools.add("corrigir_lancamento")
+                    elif pending_action.action_type == "generate_service_report":
                         initial_tools.discard("preparar_relatorio_tecnico")
                         initial_tools.add("corrigir_previa_relatorio_tecnico")
                     elif pending_action.action_type == "register_service_event":
@@ -441,6 +476,17 @@ class AssistantService:
                         "Nao entendi essa confirmacao com seguranca. Diga 'Pode criar' para confirmar ou 'Cancela' para cancelar."
                     ),
                 )
+            elif isinstance(command, (FinanceQueryCommand, FinanceDraftFields)):
+                executed_tools.append(command.tool)
+                reply = self._financial_reply(conversation.id, clean_request_id, clean_message, command, context)
+            elif isinstance(command, PrepareServiceProposalCommand):
+                if intent_routing.proposal_preparation(clean_message) and not self._request_targets_email_read(clean_message):
+                    message_text, proposal_url = prepare_service_proposal(self.db, command, clean_message, context)
+                    executed_tools.append(command.tool)
+                else:
+                    message_text, proposal_url = "De qual serviço você quer preparar o orçamento?", None
+                reply = AssistantReply(conversation_id=conversation.id, kind="text" if proposal_url else "clarification",
+                                       message=message_text, proposal_url=proposal_url)
             elif isinstance(command, TaskQueryCommand):
                 # The bounded loop only leaves a query here when no provider was used.
                 reply = self._execute_task_query(conversation.id, command, current_date).reply
@@ -492,6 +538,7 @@ class AssistantService:
                         conversation.id,
                         clean_message,
                         command.source_email_reference,
+                        email_id=context.email_id,
                     )
                     if source_question:
                         reply = AssistantReply(
@@ -529,6 +576,10 @@ class AssistantService:
                             clean_message,
                             command,
                         )
+                        if not command.client and context.client_id and not re.search(
+                            r"\b(?:cliente|empresa)\s+(?!desta\b|dessa\b|selecionad)", normalize_text(clean_message),
+                        ):
+                            command = command.model_copy(update={"client": self.db.get(Client, context.client_id).razao_social})
                         reply = self._prepare_task(
                             conversation.id,
                             clean_request_id,
@@ -668,6 +719,34 @@ class AssistantService:
             provider_inferences=provider_inferences,
             executed_tools=executed_tools,
         )
+
+    def _financial_reply(
+        self,
+        conversation_id: int,
+        request_id: str,
+        message: str,
+        command: FinanceQueryCommand | FinanceDraftFields,
+        context: AssistantPageContext,
+    ) -> AssistantReply:
+        previous = self._latest_create_action(conversation_id)
+        pending = (
+            previous is not None
+            and previous.action_type in finance_actions.FINANCE_ACTIONS
+            and previous.status in {"pending", "needs_clarification"}
+        )
+        adapter = FinanceAdapter(self.db, self._local_now().date())
+        try:
+            if not intent_routing.financial_intent_allows(command.tool, message, pending=pending):
+                raise ValueError("Informe se deseja consultar contas, preparar um lançamento ou registrar uma baixa já realizada.")
+            if isinstance(command, FinanceQueryCommand):
+                return AssistantReply(conversation_id=conversation_id, kind="text", message=adapter.query(command, message, context))
+            return finance_actions.prepare_action(
+                self.db, adapter, command, message, context, conversation_id=conversation_id,
+                request_id=request_id, actor_id=self.actor_id, now=self._request_now(),
+                previous=previous, token_hash=self._token_hash,
+            )
+        except ValueError as exc:
+            return AssistantReply(conversation_id=conversation_id, kind="clarification", message=str(exc))
 
     def _provider_error_message(self, exc: Exception, *, ollama: str) -> str:
         if getattr(self.provider, "display_name", "Ollama") == "Gemini":
@@ -965,7 +1044,7 @@ class AssistantService:
         self, conversation_id: int, message: str
     ) -> TaskDraftCorrectionCommand | None:
         action = self._latest_create_action(conversation_id)
-        if action is None or action.status not in {"pending", "needs_clarification"}:
+        if action is None or action.action_type != "create_task" or action.status not in {"pending", "needs_clarification"}:
             return None
         normalized = normalize_text(message).strip(" .,!?:;")
         explicit_register = re.search(
@@ -1173,7 +1252,9 @@ class AssistantService:
         action = self.db.get(AssistantAction, action_id)
         if action is None:
             raise ValueError("Acao de confirmacao nao encontrada.")
+        finance_actions.verify_actor(action, self.actor_id)
         self._validate_confirmation_token(action, confirmation_token)
+        finance_actions.verify_deadline(action, self._request_now())
         return self._confirm_action_record(action, record_message=True)
 
     def _confirm_action_record(
@@ -1187,22 +1268,42 @@ class AssistantService:
         if action.status == "cancelled":
             raise ValueError("Esta acao foi cancelada.")
 
+        previous_token_hash = action.confirmation_token_hash
         claimed = self.db.execute(
             update(AssistantAction)
-            .where(AssistantAction.id == action.id, AssistantAction.status == "pending")
+            .where(
+                AssistantAction.id == action.id,
+                AssistantAction.status == "pending",
+                AssistantAction.confirmation_token_hash == previous_token_hash,
+            )
             .values(status="executing"),
             execution_options={"synchronize_session": False},
         )
         if claimed.rowcount != 1:
             self.db.rollback()
             refreshed = self.db.get(AssistantAction, action.id)
-            if refreshed is not None and refreshed.status == "executed":
+            if (
+                refreshed is not None
+                and refreshed.status == "executed"
+                and refreshed.confirmation_token_hash == previous_token_hash
+            ):
                 return self._success_reply(refreshed)
             raise ValueError("A acao ja esta sendo processada. Consulte o historico antes de repetir.")
         action.status = "executing"
 
         arguments = action.arguments_json
         try:
+            if action.action_type in finance_actions.FINANCE_ACTIONS:
+                finance_actions.verify_deadline(action, self._request_now())
+                adapter = FinanceAdapter(self.db, self._local_now().date())
+                entry, success = adapter.execute(arguments["draft"], action.id, self.actor_id)
+                action.result_json = {"lancamento_id": entry.id, "tipo": entry.tipo, "message": success}
+                action.status = "executed"
+                reply = self._success_reply(action)
+                self.db.add(AssistantMessage(conversation_id=action.conversation_id, role="assistant", kind="success",
+                                             content=reply.message, details_json=reply.model_dump(mode="json", exclude_none=True)))
+                self.db.commit()
+                return reply
             if action.action_type in {
                 "register_service_event",
                 "correct_service_event",
@@ -1356,6 +1457,7 @@ class AssistantService:
         action = self.db.get(AssistantAction, action_id)
         if action is None:
             raise ValueError("Acao de confirmacao nao encontrada.")
+        finance_actions.verify_actor(action, self.actor_id)
         self._validate_confirmation_token(action, confirmation_token)
         return self._cancel_action_record(action, record_message=True)
 
@@ -1380,13 +1482,16 @@ class AssistantService:
             .where(
                 AssistantAction.id == action.id,
                 AssistantAction.status.in_(("pending", "needs_clarification")),
+                AssistantAction.confirmation_token_hash == action.confirmation_token_hash,
             )
             .values(status="cancelled"),
             execution_options={"synchronize_session": False},
         )
         if cancelled.rowcount == 1:
             action.status = "cancelled"
-            if action.action_type in {
+            if action.action_type in finance_actions.FINANCE_ACTIONS:
+                cancellation_message = "Prévia financeira cancelada. Os lançamentos foram preservados."
+            elif action.action_type in {
                 "register_service_event",
                 "correct_service_event",
             }:
@@ -1427,6 +1532,7 @@ class AssistantService:
         conversation = self.db.get(AssistantConversation, conversation_id)
         if conversation is None:
             raise ValueError("Conversa nao encontrada.")
+        self._verify_conversation_actor(conversation_id)
         if self._prune_expired_email_details():
             self.db.commit()
             self.db.refresh(conversation)
@@ -1458,6 +1564,7 @@ class AssistantService:
         conversation_id: int | None,
         retry: bool = False,
         source: str = "text",
+        page_context: dict | None = None,
     ) -> AssistantConversation | AssistantReply:
         now = self._request_now()
         lease_expires_at = now + timedelta(seconds=self.request_lease_seconds)
@@ -1468,6 +1575,7 @@ class AssistantService:
             user_message = self.db.get(AssistantMessage, request_record.user_message_id)
             if user_message is None or user_message.content != message:
                 raise ValueError("O identificador de requisicao ja foi usado com outra mensagem.")
+            self._verify_request_context(user_message, page_context)
             if request_record.status == "completed":
                 cached = self._cached_reply(request_id)
                 if cached is not None:
@@ -1526,6 +1634,12 @@ class AssistantService:
             self.db.query(AssistantMessage).filter(AssistantMessage.request_id == request_id).first()
         )
         if existing_user_message is not None:
+            self._verify_request_context(existing_user_message, page_context)
+            if existing_user_message.content != message or (conversation_id and conversation_id != existing_user_message.conversation_id):
+                raise ValueError("O identificador de requisição pertence a outro pedido.")
+            cached = self._cached_reply(request_id)
+            if cached is not None:
+                return cached
             legacy_expiry = existing_user_message.created_at + timedelta(seconds=self.request_lease_seconds)
             if legacy_expiry > now:
                 raise ValueError("Esta solicitacao ainda esta sendo processada; aguarde antes de repetir.")
@@ -1554,10 +1668,14 @@ class AssistantService:
             kind="text",
             content=message,
             request_id=request_id,
-            details_json={"source": source},
+            details_json={"source": source, "actor_id": self.actor_id, "page_context": page_context or {}},
         )
         self.db.add(user_message)
-        self.db.flush()
+        try:
+            self.db.flush()
+        except IntegrityError:
+            self.db.rollback()
+            raise ValueError("Esta solicitação já foi recebida. Tente novamente com o mesmo pedido.") from None
         self.db.add(
             AssistantRequest(
                 request_id=request_id,
@@ -1572,17 +1690,34 @@ class AssistantService:
             self.db.commit()
         except IntegrityError:
             self.db.rollback()
-            cached = self._cached_reply(request_id)
-            if cached is not None:
-                return cached
-            raise ValueError("Esta solicitacao ainda esta sendo processada; aguarde antes de repetir.")
+            raise ValueError("Esta solicitação já foi recebida. Tente novamente com o mesmo pedido.") from None
         return conversation
+
+    def _verify_request_context(self, message: AssistantMessage, page_context: dict | None) -> None:
+        metadata = message.details_json
+        if metadata.get("page_context", {}) != (page_context or {}) or metadata.get("actor_id") != self.actor_id:
+            raise ValueError("O identificador de requisição pertence a outro usuário ou contexto de página.")
+
+    def _verify_conversation_actor(self, conversation_id: int) -> None:
+        actor = (
+            self.db.query(AssistantMessage.details_json["actor_id"].as_integer())
+            .filter(
+                AssistantMessage.conversation_id == conversation_id,
+                AssistantMessage.role == "user",
+                AssistantMessage.details_json["actor_id"].as_integer().is_not(None),
+            )
+            .order_by(AssistantMessage.id)
+            .first()
+        )
+        if actor and actor[0] != self.actor_id:
+            raise ValueError("Esta conversa pertence a outro usuário.")
 
     def _get_or_build_conversation(self, conversation_id: int | None) -> AssistantConversation:
         if conversation_id is not None:
-            conversation = self.db.get(AssistantConversation, conversation_id)
+            conversation = self.db.get(AssistantConversation, conversation_id, with_for_update=True)
             if conversation is None:
                 raise ValueError("Conversa nao encontrada.")
+            self._verify_conversation_actor(conversation_id)
             return conversation
         conversation = AssistantConversation()
         self.db.add(conversation)
@@ -1600,6 +1735,12 @@ class AssistantService:
         )
         messages: list[ProviderMessage] = []
         for row in reversed(rows):
+            if row.role == "assistant" and (
+                row.details_json.get("action_type") in finance_actions.FINANCE_ACTIONS
+                or any(tool in finance_actions.FINANCE_TOOLS for tool in row.details_json.get("executed_tools", []))
+            ):
+                messages.append(ProviderMessage(role="assistant", content="A operação financeira foi apresentada no aplicativo."))
+                continue
             content = row.content
             raw_items = row.details_json.get("email_items", [])
             if row.role == "assistant" and isinstance(raw_items, list) and raw_items:
@@ -1678,6 +1819,7 @@ class AssistantService:
                         "create_service_reminders",
                         "save_daily_schedule",
                         "generate_service_report",
+                        *finance_actions.FINANCE_ACTIONS,
                     )
                 ),
                 AssistantAction.status.in_(("pending", "needs_clarification")),
@@ -1690,7 +1832,7 @@ class AssistantService:
         return ProviderPendingAction(
             action_type=action.action_type,
             status=action.status,
-            arguments=dict(action.arguments_json),
+            arguments={} if action.action_type in finance_actions.FINANCE_ACTIONS else dict(action.arguments_json),
         )
 
     def _cached_reply(self, request_id: str) -> AssistantReply | None:
@@ -1704,6 +1846,11 @@ class AssistantService:
         action = self.db.get(AssistantAction, reply.action_id)
         if action is None:
             return reply.model_copy(update={"kind": "error", "confirmation_token": None})
+        finance_actions.verify_actor(action, self.actor_id)
+        try:
+            finance_actions.verify_deadline(action, self._request_now())
+        except ValueError as exc:
+            return AssistantReply(conversation_id=action.conversation_id, kind="clarification", message=str(exc))
         if action.status == "executed":
             return self._success_reply(action)
         if action.status == "cancelled":
@@ -1725,7 +1872,16 @@ class AssistantService:
         # Confirmation capabilities are never persisted in plaintext. A replay
         # receives a fresh token, invalidating the earlier capability.
         confirmation_token = secrets.token_urlsafe(32)
-        action.confirmation_token_hash = self._token_hash(confirmation_token)
+        rotated = self.db.execute(
+            update(AssistantAction).where(
+                AssistantAction.id == action.id, AssistantAction.status == "pending",
+                AssistantAction.confirmation_token_hash == action.confirmation_token_hash,
+            ).values(confirmation_token_hash=self._token_hash(confirmation_token)),
+            execution_options={"synchronize_session": False},
+        )
+        if rotated.rowcount != 1:
+            self.db.rollback()
+            raise ValueError("A prévia foi atualizada. Consulte o resultado antes de repetir.")
         self.db.commit()
         return reply.model_copy(update={"confirmation_token": confirmation_token})
 
@@ -1999,8 +2155,14 @@ class AssistantService:
         conversation_id: int,
         source_message: str,
         requested_reference: str | None,
+        *, email_id: int | None = None,
     ) -> tuple[dict[str, object] | None, str | None]:
         normalized = normalize_text(source_message)
+        if email_id and re.search(r"\b(?:est[ea]|ess[ea]|dest[ea]|dess[ea]|selecionad[oa])\b", normalized) and re.search(r"\b(?:e[- ]?mail|mensagem)\b", normalized):
+            selected = self.db.get(InboxEmail, email_id)
+            if selected is None or (requested_reference and requested_reference != selected.reference):
+                return None, "Confirme qual mensagem deve originar a tarefa."
+            return {"reference": selected.reference, "subject": selected.subject, "sender": selected.sender}, None
         references_previous_email = bool(
             requested_reference
             or re.search(
@@ -2074,7 +2236,9 @@ class AssistantService:
         service_request = bool(re.search(r"\b(?:servico|chamado|inspecao|conserto|atendimento)\b", normalized))
         if service_request and not explicit_task:
             return True
-        return AssistantService._request_targets_unavailable_operation(message) or (
+        if intent_routing.explicit_task(message):
+            return False
+        return intent_routing.financial_subject(message) or intent_routing.proposal_preparation(message) or AssistantService._request_targets_unavailable_operation(message) or (
             AssistantService._request_targets_email_read(message) and not explicit_task
         )
 
@@ -2095,9 +2259,9 @@ class AssistantService:
         if AssistantService._request_targets_email_read(message):
             return False
         normalized = normalize_text(message)
-        return bool(
+        return intent_routing.restricted_operation(message) or bool(
             re.search(
-                r"\b(atendimento|pagamento|financeiro|conta paga|nota fiscal|emitir nota|"
+                r"\b(atendimento|nota fiscal|emitir nota|"
                 r"enviar (?:e-mail|email|mensagem)|excluir|apagar)\b",
                 normalized,
             )
@@ -2168,13 +2332,19 @@ class AssistantService:
         return any(bool(row.details_json.get("email_items")) for row in rows)
 
     def _confirm_latest(self, conversation_id: int) -> AssistantReply:
-        action = self._latest_create_action(conversation_id)
+        action = self._latest_control_action(conversation_id)
         if action is None:
             return AssistantReply(
                 conversation_id=conversation_id,
                 kind="clarification",
                 message="Nao ha uma acao pendente nesta conversa para confirmar.",
             )
+        if action.action_type in finance_actions.FINANCE_ACTIONS:
+            message = (
+                "Para confirmar este lançamento, use a confirmação da prévia financeira vigente."
+                if action.status == "pending" else "Peça uma nova prévia para continuar com o lançamento."
+            )
+            return AssistantReply(conversation_id=conversation_id, kind="clarification", message=message)
         if action.status == "cancelled":
             return AssistantReply(
                 conversation_id=conversation_id,
@@ -2185,13 +2355,16 @@ class AssistantService:
         return self._confirm_action_record(action, record_message=False)
 
     def _cancel_latest(self, conversation_id: int) -> AssistantReply:
-        action = self._latest_create_action(conversation_id)
+        action = self._latest_control_action(conversation_id)
         if action is None:
             return AssistantReply(
                 conversation_id=conversation_id,
                 kind="clarification",
                 message="Nao ha uma acao pendente nesta conversa para cancelar.",
             )
+        if action.action_type in finance_actions.FINANCE_ACTIONS:
+            return AssistantReply(conversation_id=conversation_id, kind="clarification",
+                                  message="Para cancelar, use o botão da prévia financeira vigente.")
         if action.status == "executed":
             if action.action_type != "create_task":
                 return AssistantReply(
@@ -2216,6 +2389,12 @@ class AssistantService:
             )
         return self._cancel_action_record(action, record_message=False)
 
+    def _latest_control_action(self, conversation_id: int) -> AssistantAction | None:
+        latest = self.db.query(AssistantAction).filter_by(conversation_id=conversation_id).order_by(AssistantAction.id.desc()).first()
+        if latest is not None and latest.action_type in finance_actions.FINANCE_ACTIONS:
+            return latest
+        return self._latest_create_action(conversation_id)
+
     def _latest_create_action(self, conversation_id: int) -> AssistantAction | None:
         pending = (
             self.db.query(AssistantAction)
@@ -2229,6 +2408,7 @@ class AssistantService:
                         "create_service_reminders",
                         "save_daily_schedule",
                         "generate_service_report",
+                        *finance_actions.FINANCE_ACTIONS,
                     )
                 ),
                 AssistantAction.status.in_(("pending", "needs_clarification")),
@@ -2250,6 +2430,7 @@ class AssistantService:
                         "create_service_reminders",
                         "save_daily_schedule",
                         "generate_service_report",
+                        *finance_actions.FINANCE_ACTIONS,
                     )
                 ),
             )
@@ -2311,6 +2492,8 @@ class AssistantService:
         return self.entity_resolver.named(name, candidates, label, entity_name)
 
     def _success_reply(self, action: AssistantAction) -> AssistantReply:
+        if action.action_type in finance_actions.FINANCE_ACTIONS:
+            return finance_actions.success_reply(action)
         if action.action_type == "save_daily_schedule":
             result = action.result_json
             return AssistantReply(

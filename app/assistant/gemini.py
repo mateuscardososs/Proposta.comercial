@@ -35,6 +35,8 @@ from app.assistant.response_policy import (
 )
 from app.assistant.technical_knowledge import references_for
 from app.assistant.tool_protocol import (
+    financial_pending_instruction,
+    operational_tool_instructions,
     CONTEXT_CHARACTER_BUDGET,
     DEFAULT_TOOL_NAMES,
     _prompt_tool_results,
@@ -59,7 +61,7 @@ _SYSTEM_INSTRUCTION = (
     "revisto e confirmado explicitamente; correção da prévia invalida a confirmação anterior. "
     "O backend existente gera DOCX/PDF após confirmar e não altera eventos técnicos. "
     "Confirmacao e cancelamento exigem intencao explicita do usuario. Nao exclua nem altere registros "
-    "existentes, e nao realize atendimento externo, envio, emissao fiscal, pagamento ou outra "
+    "fora das ferramentas, e não realize atendimento externo, envio, emissão fiscal ou outra "
     "operacao indisponivel. Para servicos, diferencie eventos tecnicos de etapas administrativas. "
     "Nunca converta operacao indisponivel em tarefa. Use fatos de consulta retornados; nao invente "
     "cliente, pessoa, prazo, preco, estado, causa ou proxima etapa. Sem dado necessario, pergunte. "
@@ -150,7 +152,8 @@ class GeminiProvider:
             tool_results=tool_results,
             pending_action=pending_action,
         )
-        system_instruction = _SYSTEM_INSTRUCTION
+        base_instruction = operational_tool_instructions(effective_tools) + _SYSTEM_INSTRUCTION
+        system_instruction = base_instruction
         traces: list[ProviderInferenceTrace] = []
         endpoint = f"{GEMINI_API_BASE_URL}/{quote(self.model, safe='')}:generateContent"
         queued_at = monotonic()
@@ -248,7 +251,7 @@ class GeminiProvider:
                             inferences=traces,
                         )
                     system_instruction = (
-                        _SYSTEM_INSTRUCTION
+                        base_instruction
                         + " A resposta anterior não passou na validação ("
                         + (repair_reason or "formato inválido")
                         + "). Tente novamente: use exatamente uma função permitida, com argumentos "
@@ -406,6 +409,9 @@ def _build_user_prompt(
 def _pending_action_instruction(pending_action: ProviderPendingAction | None) -> str:
     if pending_action is None:
         return "ESTADO_PENDENTE=Nao existe acao pendente.\n"
+    finance_instruction = financial_pending_instruction(pending_action)
+    if finance_instruction:
+        return finance_instruction
     if pending_action.action_type == "create_task":
         return (
             "ESTADO_PENDENTE=Existe rascunho de tarefa. Se PEDIDO_ATUAL corrigir titulo, prazo, "

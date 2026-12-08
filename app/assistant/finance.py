@@ -88,7 +88,12 @@ def _ids(text):
     )
     if len(ids) > 1:
         raise FinanceClarification("Qual conta deseja usar? Informe um único ID.")
-    return int(ids.pop()) if ids else None
+    if not ids:
+        return None
+    raw_id = ids.pop().lstrip("0")
+    if not raw_id or len(raw_id) > 10 or int(raw_id) > 2_147_483_647:
+        raise FinanceClarification("Informe um número de conta válido.")
+    return int(raw_id)
 
 
 def _stated_money(text):

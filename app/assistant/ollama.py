@@ -32,7 +32,11 @@ from app.assistant.provider import (
     ProviderUnavailableError,
 )
 from app.assistant.technical_knowledge import references_for
-from app.assistant.tool_protocol import function_declarations
+from app.assistant.tool_protocol import (
+    financial_pending_instruction,
+    function_declarations,
+    operational_tool_instructions,
+)
 
 # Preserve historical imports and object identity after extracting these modules.
 EMAIL_READ_QUERY_PATTERN = _response_policy.EMAIL_READ_QUERY_PATTERN
@@ -40,7 +44,6 @@ EMAIL_WRITE_COMMAND_PATTERN = _response_policy.EMAIL_WRITE_COMMAND_PATTERN
 SERVICE_OPERATION_PATTERN = _response_policy.SERVICE_OPERATION_PATTERN
 SERVICE_TOOLS = _response_policy.SERVICE_TOOLS
 TASK_STATUS_TERMS = _response_policy.TASK_STATUS_TERMS
-UNAVAILABLE_OPERATION_PATTERN = _response_policy.UNAVAILABLE_OPERATION_PATTERN
 _repair_hint = _response_policy._repair_hint
 _repair_reason = _response_policy._repair_reason
 _validate_conversation_grounding = _response_policy._validate_conversation_grounding
@@ -192,7 +195,7 @@ class OllamaProvider:
 
         system_message = ProviderMessage(
             role="system",
-            content=(
+            content=operational_tool_instructions(allowed_tools) + (
                 "Voce e o assistente operacional da AD Balancas. Responda em portugues natural, util e "
                 "proporcional, em ate quatro frases salvo pedido de detalhe; nao repita a pergunta nem "
                 "ofertas genericas. Conversar, organizar relatos, "
@@ -204,7 +207,7 @@ class OllamaProvider:
                 "cliente, responsavel e prazo sao opcionais. Preserve expressoes de data para o backend. "
                 "Ao corrigir rascunho pendente, use ACAO_PENDENTE_JSON. Correcao de servico "
                 "ja registrado exige nova confirmacao. Nao exclua ou altere tarefas existentes "
-                "nem realize atendimento externo, envio de e-mail ou mensagem, nota, pagamento ou financeiro. "
+                "nem realize atendimento externo, envio de e-mail ou mensagem ou emissão fiscal. "
                 "Para servicos, consultar_servicos le chamados reais; registrar_evento_servico e "
                 "criar_lembretes_servico apenas preparam rascunhos para confirmacao. "
                 "Relatorio: somente chamado concluido; gerar exige confirmacao; correcao renova. "
@@ -255,8 +258,11 @@ class OllamaProvider:
         )
         has_task_results = any(result.tool == "consultar_tarefas" for result in tool_results)
         has_email_results = any(result.tool == "consultar_emails" for result in tool_results)
+        finance_instruction = financial_pending_instruction(pending_action)
         if pending_action is None:
             pending_instruction = "ESTADO_PENDENTE=Nao existe rascunho de tarefa.\n"
+        elif finance_instruction:
+            pending_instruction = finance_instruction
         elif pending_action.action_type == "create_task":
             pending_instruction = (
                 "ESTADO_PENDENTE=Existe um rascunho de tarefa. Se PEDIDO_ATUAL corrigir titulo, "

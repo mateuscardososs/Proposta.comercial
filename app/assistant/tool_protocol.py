@@ -8,6 +8,11 @@ from app.assistant.contracts import (
     ConversationCommand,
     CorrectServiceReportCommand,
     EmailQueryCommand,
+    FinanceQueryCommand,
+    PrepareLancamentoCommand,
+    CorrectLancamentoCommand,
+    SettleLancamentoCommand,
+    PrepareServiceProposalCommand,
     PrepareServiceReportCommand,
     ServiceDraftCorrectionCommand,
     ServiceEventDraftCommand,
@@ -18,17 +23,57 @@ from app.assistant.contracts import (
     TaskQueryCommand,
     UnsupportedCommand,
 )
-from app.assistant.provider import ProviderToolResult
+from app.assistant.provider import ProviderPendingAction, ProviderToolResult
 
 CONTEXT_CHARACTER_BUDGET = 3200
 PROMPT_DATA_CHARACTER_BUDGET = 8000
 DEFAULT_TOOL_NAMES = frozenset(
     {"responder_conversa", "consultar_tarefas", "consultar_emails", "criar_tarefa",
      "corrigir_tarefa", "confirmar_acao", "cancelar_acao", "fora_do_escopo",
-     "preparar_relatorio_tecnico", "corrigir_previa_relatorio_tecnico"}
+     "preparar_relatorio_tecnico", "corrigir_previa_relatorio_tecnico",
+     "consultar_financeiro", "preparar_lancamento", "corrigir_lancamento",
+     "registrar_recebimento_pagamento", "preparar_proposta_servico"}
 )
 
+OPERATIONAL_TOOL_INSTRUCTIONS = (
+    "Use consultar_financeiro para consultar lançamentos locais. Use preparar_lancamento para preparar "
+    "uma conta a pagar ou receber e corrigir_lancamento para alterar somente campos ditos do rascunho "
+    "financeiro pendente. Use registrar_recebimento_pagamento para preparar a baixa administrativa "
+    "de um fato já ocorrido. Preserve valor, contraparte, ID e expressão de data exatamente como "
+    "informados, omita campos incertos e deixe o aplicativo pedir esclarecimentos. A gravação exige "
+    "confirmação pela prévia. Nunca execute pagamento bancário, PIX ou transferências. "
+    "Use preparar_proposta_servico para abrir os dados do chamado no formulário de orçamento, "
+    "sem prometer criação ou geração de documentos. Para pedidos compostos, indique as etapas "
+    "pendentes e use fora_do_escopo para pedidos de execução indisponível. "
+)
+
+
+def operational_tool_instructions(allowed_tools: set[str] | None) -> str:
+    operational_tools = {
+        "consultar_financeiro", "preparar_lancamento", "corrigir_lancamento",
+        "registrar_recebimento_pagamento", "preparar_proposta_servico",
+    }
+    if allowed_tools is None or operational_tools.intersection(allowed_tools):
+        return OPERATIONAL_TOOL_INSTRUCTIONS
+    return ""
+
+
+def financial_pending_instruction(action: ProviderPendingAction | None) -> str:
+    if action is None or action.action_type not in {"create_lancamento", "settle_lancamento"}:
+        return ""
+    return (
+        "ESTADO_PENDENTE=Existe um rascunho financeiro. Para completar ou corrigir, chame "
+        "corrigir_lancamento com os dados informados no pedido atual. Uma confirmação só "
+        "é válida no aplicativo com o token da prévia.\n"
+    )
+
+
 TOOL_DEFINITIONS = (
+    ("consultar_financeiro", "Consultar contas a pagar ou receber no cadastro local.", FinanceQueryCommand),
+    ("preparar_lancamento", "Preparar uma conta a pagar ou receber para confirmação. Copiar somente dados informados.", PrepareLancamentoCommand),
+    ("corrigir_lancamento", "Corrigir somente os campos informados do rascunho financeiro pendente.", CorrectLancamentoCommand),
+    ("registrar_recebimento_pagamento", "Preparar baixa administrativa de um pagamento ou recebimento já realizado.", SettleLancamentoCommand),
+    ("preparar_proposta_servico", "Localizar o chamado e preparar o formulário de orçamento com sua origem.", PrepareServiceProposalCommand),
     (
         "responder_conversa",
         "Responder naturalmente quando nenhuma consulta ou acao do sistema for necessaria.",

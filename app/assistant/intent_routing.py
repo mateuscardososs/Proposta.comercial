@@ -399,3 +399,76 @@ def message_mentions_date(message: str) -> bool:
             normalized,
         )
     )
+
+
+def financial_subject(message: str) -> bool:
+    return bool(re.search(
+        r"\b(?:financeir\w*|lancamentos?|contas? (?:a |para )?(?:pagar|receber|pagas?|recebidas?|"
+        r"pendentes?|atrasadas?|em aberto|que vencem|vencendo)|contas? (?:vencem|vence)|(?:esta|essa) conta|conta\s+#?\d+|"
+        r"(?:tenho|temos) a (?:pagar|receber)|pagamentos?|recebimentos?|cobrancas?|dar baixa|de baixa|baixar|baixe|paguei|recebi|boletos?)\b",
+        normalize_text(message),
+    ))
+
+
+def proposal_preparation(message: str) -> bool:
+    text = normalize_text(message)
+    return bool(re.search(
+        r"\b(?:prepare|preparar|prepara|monte|montar|faca|fazer|abra|abrir|crie|criar|gere|gerar|quero|preciso)"
+        r"\s+(?:(?:de|o|a|um|uma|novo|nova|este|esta)\s+)*(?:orcamento|proposta)\b",
+        text,
+    ))
+
+
+def financial_intent_allows(tool: str, message: str, *, pending: bool) -> bool:
+    text = normalize_text(message)
+    if explicit_task(message) or re.search(r"\b(?:e[- ]?mail|mensagem recebida)\b", text):
+        return False
+    if tool == "corrigir_lancamento":
+        return pending and not re.search(r"\b(?:confirme?|salve|cancel[ae]|exclua|apague)\b", text) and bool(
+            re.search(
+                r"\b(?:corrij\w*|corrig\w*|mude|mudar|troque|trocar|alter\w*|na verdade|valor|"
+                r"reais|venc\w*|hoje|amanha|ontem|data|cliente|fornecedor|descricao|"
+                r"segunda|terca|quarta|quinta|sexta|sabado|domingo)\b|r\$|\d",
+                text,
+            )
+        )
+    if not financial_subject(message):
+        return False
+    if tool == "consultar_financeiro":
+        return bool(re.search(r"\b(?:quais?|quanto|quantas?|o que|tem|tenho|ver|veja|exiba|consult\w*|mostr\w*|list\w*|resum\w*|venc\w*)\b", text))
+    if tool == "registrar_recebimento_pagamento":
+        if re.search(r"\bnao\s+(?:paguei|recebi|foi pag[oa]|foi recebid[oa]|baix[ae]|registr[ae])\b", text):
+            return False
+        return bool(re.search(r"\b(?:baix[ae]|baixar|paguei|recebi|(?:registr\w*|marque|marcar|anot\w*|confir\w*|lanc\w*)\b.{0,80}\b(?:recebimento|pagamento|pag[oa]|recebid[oa]))\b", text))
+    if tool == "preparar_lancamento":
+        return bool(re.search(r"\b(?:prepar\w*|crie|cria[r]?|cadastr\w*|registr\w*|lanc\w*|anot\w*|adicion\w*|inclua|incluir)\b", text))
+    return False
+
+
+
+def compound_financial_or_proposal_request(message: str) -> bool:
+    parts = re.split(
+        r"\s*(?:\be\s+(?:tambem\s+)?|[;.!?]\s+)(?=(?:prepare|abre|abra|crie|registre|lance|"
+        r"baixe|cadastre|consulte|mostre|liste|gere|faca|adicione|me lembre)\b)",
+        normalize_text(message),
+    )
+    return len(parts) > 1 and any(
+        proposal_preparation(part)
+        or any(financial_intent_allows(tool, part, pending=False) for tool in (
+            "preparar_lancamento", "registrar_recebimento_pagamento", "consultar_financeiro",
+        ))
+        for part in parts
+    )
+
+def explicit_task(message: str) -> bool:
+    return bool(re.search(r"\b(?:tarefas?|lembretes?|lembre[- ]?me|me lembre|agend\w*)\b", normalize_text(message)))
+
+
+def restricted_operation(message: str) -> bool:
+    text = normalize_text(message)
+    return bool(re.search(
+        r"\b(?:pague|quite|transfira|transferir|transferencia bancaria|pagar (?:esse |este |o |um )?(?:boleto|pix)|"
+        r"(?:faca|envie|mande|realize|efetue|execut\w*) (?:o |um |uma )?(?:pix|pagamento|transferencia)|"
+        r"(?:envie|envia|enviar|mande|manda|mandar|dispare)\b.{0,35}\b(?:e[- ]?mail|mensagem|proposta|orcamento|boleto)|"
+        r"(?:emita|emitir)\b.{0,20}\bnota fiscal|exclua|excluir|apague|apagar)\b", text,
+    ))

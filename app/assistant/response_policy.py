@@ -16,6 +16,7 @@ from app.assistant.evidence import (
     references_prior_email_context,
     validate_execution_claims,
 )
+from app.assistant.intent_routing import explicit_task, financial_subject, proposal_preparation, restricted_operation
 from app.assistant.provider import ProviderToolResult
 
 TASK_STATUS_TERMS = (
@@ -24,10 +25,6 @@ TASK_STATUS_TERMS = (
     "servico feito",
     "aguardando cliente",
     "concluido",
-)
-UNAVAILABLE_OPERATION_PATTERN = re.compile(
-    r"\b(pagamento|financeiro|conta paga|pag(?:ar|ue)(?: a)? conta|nota fiscal|emitir nota|"
-    r"enviar (?:e-mail|email|mensagem)|excluir|apagar)\b"
 )
 SERVICE_OPERATION_PATTERN = re.compile(
     r"\b(?:registr\w*|cadastr\w*|salv\w*|anot\w*|consult\w*|mostr\w*|list\w*|verific\w*)\b"
@@ -325,7 +322,7 @@ def _validate_tool_scope(
     tool_results: Sequence[ProviderToolResult] = (),
 ) -> AssistantCommand:
     normalized_request = normalize_text(current_message)
-    unavailable_request = UNAVAILABLE_OPERATION_PATTERN.search(normalized_request)
+    unavailable_request = restricted_operation(current_message)
     service_request = SERVICE_OPERATION_PATTERN.search(normalized_request)
     email_read_query = bool(
         EMAIL_READ_QUERY_PATTERN.search(normalized_request)
@@ -336,14 +333,11 @@ def _validate_tool_scope(
             normalized_request,
         )
     )
-    explicit_task_request = bool(
-        re.search(
-            r"\b(?:crie|criar|adicione|adicionar|registre|registrar)\s+"
-            r"(?:(?:uma?|um)\s+)?(?:tarefa|lembrete)\b",
-            normalized_request,
-        )
+    task_conflicts_with_operation = (
+        unavailable_request or service_request or financial_subject(current_message)
+        or proposal_preparation(current_message)
     )
-    if isinstance(command, TaskCreateCommand) and (unavailable_request or service_request) and not explicit_task_request:
+    if isinstance(command, TaskCreateCommand) and task_conflicts_with_operation and not explicit_task(current_message):
         raise ValueError("Uma operacao indisponivel nao pode ser convertida em tarefa.")
     if isinstance(command, ConversationCommand):
         normalized_reply = normalize_text(command.message)
