@@ -167,6 +167,18 @@ def messages_page(request: Request, db: Session = Depends(get_db)) -> object:
         provider_configured = bool(settings.email_imap_username and settings.email_imap_app_password.get_secret_value())
     else:
         provider_configured = False
+    sync_configured = settings.email_sync_enabled and settings.background_jobs_enabled
+    sync_available = sync_configured and provider_configured
+    if not sync_configured:
+        sync_label = "Atualização automática desligada"
+    elif not provider_configured:
+        sync_label = "Conexão a configurar"
+    elif state and state.paused:
+        sync_label = "Pausada"
+    elif state and state.last_error:
+        sync_label = "Última consulta incompleta"
+    else:
+        sync_label = "Atualização automática ativa"
     return render_template(
         request,
         "messages.html",
@@ -230,7 +242,8 @@ def messages_page(request: Request, db: Session = Depends(get_db)) -> object:
             "action_drafts_by_email": action_drafts_by_email,
             "message_summary": message_summary,
             "sync_state": state,
-            "sync_enabled": settings.email_sync_enabled,
+            "sync_available": sync_available,
+            "sync_label": sync_label,
             "sync_interval_seconds": settings.email_sync_interval_seconds,
             "provider_configured": provider_configured,
             "full_width": True,

@@ -366,7 +366,7 @@ def test_navigation_exposes_promotions_tab():
 
     assert response.status_code == 200
     assert 'href="/web/promocoes"' in response.text
-    assert "Promoções" in response.text
+    assert "Campanhas" in response.text
 
 
 def test_generation_post_requires_server_form_token(db):
@@ -638,3 +638,129 @@ def test_send_route_stays_disabled_and_does_not_create_mailer_without_smtp(db, m
 
     assert response.status_code == 503
     assert db.query(PromotionRecipient).one().status == "pending"
+
+
+def _audience_campaign(db):
+    first = _contact(db, email="first@example.test", enabled=True, source="Autorização de teste", consented_at=datetime(2026, 10, 7))
+    second = _contact(db, email="second@example.test", enabled=True, source="Autorização de teste", consented_at=datetime(2026, 10, 7))
+    campaign = create_campaign_draft(
+        db,
+        request_key="audience-preview",
+        description="Revisar público",
+        subject="Assunto preservado",
+        body="Texto preservado",
+        image_path="promotions/1/image-v1.png",
+        selected_contact_ids=[first.id],
+    )
+    return campaign, first, second
+
+
+def _rendered_audience_form(page, url):
+    import re
+
+    body = re.search(rf'<form[^>]+action="{url}/audience"[^>]*>(.*?)</form>', page.text, re.S)[1]
+    return {
+        name: re.search(rf'name="{name}" value="([^"]+)"', body)[1]
+        for name in ("revision", "form_token")
+    }
+
+
+def test_edit_audience_versions_actual_preview_and_rechecks_current_consent(db, monkeypatch):
+    import app.routers.promotions as promotions_router
+
+    campaign, first, second = _audience_campaign(db)
+    url = f"/web/promocoes/{campaign.id}"
+    mailer = FakeMailer()
+    monkeypatch.setattr(promotions_router, "campaign_smtp_ready", lambda _settings: True)
+    monkeypatch.setattr(promotions_router, "SmtpCampaignMailer", lambda *_args: mailer)
+
+    with TestClient(app) as client:
+        original = _rendered_audience_form(client.get(url), url)
+        response = client.post(f"{url}/audience", data={**original, "contact_ids": [second.id]}, follow_redirects=False)
+        assert response.status_code == 303
+        updated = _rendered_audience_form(client.get(url), url)
+        assert updated["revision"] == str(int(original["revision"]) + 1)
+        assert updated["form_token"] != original["form_token"]
+        assert client.post(f"{url}/confirm-send", data={**original, "confirmation": "CONFIRMAR"}).status_code in (403, 409)
+        assert mailer.sent == []
+
+        db.expire_all()
+        assert (campaign.subject, campaign.body, campaign.image_path) == ("Assunto preservado", "Texto preservado", "promotions/1/image-v1.png")
+        assert {recipient.contact_id: recipient.status for recipient in campaign.recipients} == {
+            first.id: "cancelled", second.id: "pending",
+        }
+        assert db.query(PromotionCampaignEvent).order_by(PromotionCampaignEvent.id).first().event_type == "draft_created"
+        assert db.query(PromotionCampaignEvent).filter_by(event_type="audience_edited").count() == 1
+        second.marketing_enabled = False
+        db.commit()
+        assert client.post(
+            f"{url}/confirm-send",
+            data={**updated, "confirmation": "CONFIRMAR"},
+            follow_redirects=False,
+        ).status_code == 303
+
+    db.expire_all()
+    assert mailer.sent == []
+    assert {recipient.contact_id: recipient.status for recipient in campaign.recipients} == {
+        first.id: "cancelled", second.id: "suppressed",
+    }
+
+
+def test_edit_audience_checks_token_revision_and_fresh_consent(db):
+    campaign, first, second = _audience_campaign(db)
+    url = f"/web/promocoes/{campaign.id}"
+    with TestClient(app) as client:
+        form = _rendered_audience_form(client.get(url), url)
+        selection = {**form, "contact_ids": [second.id]}
+        assert client.post(f"{url}/audience", data={**selection, "form_token": "bad"}).status_code == 403
+        second.active = False
+        db.commit()
+        assert client.post(f"{url}/audience", data=selection).status_code == 422
+        second.active = True
+        db.commit()
+        assert client.post(f"{url}/audience", data=selection, follow_redirects=False).status_code == 303
+        assert client.post(f"{url}/audience", data={**form, "contact_ids": [first.id]}).status_code == 409
+        updated = _rendered_audience_form(client.get(url), url)
+        assert client.post(f"{url}/audience", data=updated, follow_redirects=False).status_code == 303
+
+    db.expire_all()
+    assert [(entry.contact_id, entry.status) for entry in campaign.recipients] == [
+        (first.id, "cancelled"), (second.id, "cancelled"),
+    ]
+
+
+@pytest.mark.parametrize("state", ["sending", "sent", "partial", "cancelled"])
+def test_edit_audience_preserves_sent_unknown_and_history_in_locked_campaign(db, state):
+    campaign, first, second = _audience_campaign(db)
+    campaign.status = state
+    old_recipient = campaign.recipients[0]
+    old_recipient.status = "sent"
+    other = PromotionRecipient(
+        campaign_id=campaign.id,
+        contact_id=second.id,
+        client_id=second.client_id,
+        client_name_snapshot=second.client.razao_social,
+        contact_name_snapshot=second.name,
+        email_snapshot=second.email,
+        email_normalized=second.email_normalized,
+        status="unknown",
+        attempts=1,
+    )
+    db.add(other)
+    db.commit()
+    url = f"/web/promocoes/{campaign.id}"
+    with TestClient(app) as client:
+        response = client.post(
+            f"{url}/audience",
+            data={
+                "revision": str(campaign.revision),
+                "form_token": promotion_form_token(f"campaign:{campaign.id}:revision:{campaign.revision}"),
+                "contact_ids": [first.id],
+            },
+        )
+    assert response.status_code in (409, 422)
+    db.expire_all()
+    assert campaign.status == state
+    assert db.get(PromotionRecipient, other.id).status == "unknown"
+    assert old_recipient.status == "sent"
+    assert db.query(PromotionCampaignEvent).count() == 1

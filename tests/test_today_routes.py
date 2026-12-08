@@ -96,7 +96,7 @@ def test_messages_page_explains_sync_status_and_never_offers_email_mutations(db)
         response = client.get("/web/mensagens")
 
     assert response.status_code == 200
-    assert "Uma falha é diferente de uma caixa vazia" in response.text
+    assert "Atualização de e-mails" in response.text
     assert "não altera flags" in response.text
     assert "Enviar" not in response.text.split("<main", 1)[1].split("</main>", 1)[0]
     assert "Excluir" not in response.text
@@ -168,7 +168,7 @@ def test_messages_page_separates_operational_work_from_information_and_review(db
     assert 'aria-labelledby="tab-informational" hidden' in response.text
     assert 'aria-labelledby="tab-review" hidden' in response.text
     assert "Operacionais" in response.text
-    assert "Informativos/outros" in response.text
+    assert "Informativos" in response.text
     assert "Revisar" in response.text
     assert 'data-message-row data-bucket="operational"' in response.text
     assert 'data-message-row data-bucket="informational"' in response.text
@@ -177,6 +177,9 @@ def test_messages_page_separates_operational_work_from_information_and_review(db
         "</section>", 1
     )[0]
     assert "Pedido de orçamento" in operational_panel
+    assert 'data-message-assistant="' in operational_panel
+    assert "Próxima ação sugerida" in operational_panel
+    assert "<details" in operational_panel
     assert "Newsletter de promoção" not in operational_panel
     assert "Cotação" not in operational_panel
 
@@ -220,3 +223,18 @@ def test_messages_pause_and_category_review_only_change_local_projection(db):
     assert sync_state.paused is True
     assert email.category == "informational"
     assert email.review_status == "reviewed"
+
+
+
+def test_messages_status_requires_background_jobs(monkeypatch):
+    from app.routers import pages
+
+    monkeypatch.setattr(pages.settings, "email_sync_enabled", True)
+    monkeypatch.setattr(pages.settings, "background_jobs_enabled", False)
+    with TestClient(app) as client:
+        response = client.get("/web/mensagens")
+
+    assert response.status_code == 200
+    assert "Atualização automática desligada" in response.text
+    assert "Retomar atualização" not in response.text
+    assert "Pausar atualização" not in response.text

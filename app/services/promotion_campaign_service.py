@@ -39,6 +39,10 @@ class CampaignValidationError(ValueError):
     pass
 
 
+class CampaignRevisionConflict(CampaignValidationError):
+    pass
+
+
 class CampaignMailer(Protocol):
     def send(
         self,
@@ -105,6 +109,50 @@ def eligible_contacts_by_ids(db: Session, ids: list[int]) -> list[ClientCampaign
     return [contact for contact in eligible_campaign_contacts(db) if contact.id in wanted]
 
 
+def _validate_selected_contacts(db: Session, selected_contact_ids: list[int]) -> list[ClientCampaignContact]:
+    contacts = eligible_contacts_by_ids(db, selected_contact_ids)
+    if len(contacts) != len(set(selected_contact_ids)):
+        raise CampaignValidationError("Há contatos selecionados sem autorização válida para campanhas.")
+    normalized_emails = [normalize_email(contact.email) for contact in contacts]
+    if len(normalized_emails) != len(set(normalized_emails)):
+        raise CampaignValidationError(
+            "O mesmo endereço aparece em mais de um cliente selecionado; revise os contatos antes de continuar."
+        )
+    return contacts
+
+
+def _snapshot_recipient(campaign: PromotionCampaign, contact: ClientCampaignContact) -> PromotionRecipient:
+    return PromotionRecipient(
+        campaign_id=campaign.id,
+        contact_id=contact.id,
+        client_id=contact.client_id,
+        client_name_snapshot=contact.client.razao_social,
+        contact_name_snapshot=contact.name,
+        email_snapshot=contact.email,
+        email_normalized=contact.email_normalized,
+        status="pending",
+    )
+
+
+def lock_campaign_revision(
+    db: Session, campaign_id: int, expected_revision: int | None = None,
+) -> PromotionCampaign:
+    # Lock the campaign row alone. PostgreSQL cannot lock the nullable
+    # relations created by joined eager loading.
+    campaign = (
+        db.query(PromotionCampaign)
+        .filter_by(id=campaign_id)
+        .populate_existing()
+        .with_for_update()
+        .one_or_none()
+    )
+    if campaign is None:
+        raise CampaignValidationError("Campanha não encontrada.")
+    if expected_revision is not None and campaign.revision != expected_revision:
+        raise CampaignRevisionConflict("A campanha foi atualizada. Abra a versão atual para continuar.")
+    return campaign
+
+
 def _record_event(
     db: Session,
     *,
@@ -148,14 +196,7 @@ def create_campaign_draft(
     if existing:
         return existing
 
-    contacts = eligible_contacts_by_ids(db, selected_contact_ids)
-    if len(contacts) != len(set(selected_contact_ids)):
-        raise CampaignValidationError("Há contatos selecionados sem autorização válida para campanhas.")
-    normalized_emails = [normalize_email(contact.email) for contact in contacts]
-    if len(normalized_emails) != len(set(normalized_emails)):
-        raise CampaignValidationError(
-            "O mesmo endereço aparece em mais de um cliente selecionado; revise os contatos antes de continuar."
-        )
+    contacts = _validate_selected_contacts(db, selected_contact_ids)
 
     campaign = PromotionCampaign(
         request_key=request_key,
@@ -171,19 +212,7 @@ def create_campaign_draft(
     try:
         db.flush()
         for contact in contacts:
-            normalized = normalize_email(contact.email)
-            db.add(
-                PromotionRecipient(
-                    campaign_id=campaign.id,
-                    contact_id=contact.id,
-                    client_id=contact.client_id,
-                    client_name_snapshot=contact.client.razao_social,
-                    contact_name_snapshot=contact.name,
-                    email_snapshot=contact.email,
-                    email_normalized=normalized,
-                    status="pending",
-                )
-            )
+            db.add(_snapshot_recipient(campaign, contact))
         _record_event(
             db,
             campaign=campaign,
@@ -226,10 +255,9 @@ def update_campaign_preview(
     body: str,
     image_path: str,
     image_mime: str | None = None,
+    expected_revision: int | None = None,
 ) -> PromotionCampaign:
-    campaign = db.query(PromotionCampaign).filter_by(id=campaign_id).with_for_update().one_or_none()
-    if campaign is None:
-        raise CampaignValidationError("Campanha não encontrada.")
+    campaign = lock_campaign_revision(db, campaign_id, expected_revision)
     if campaign.status not in {"draft", "generating", "generation_failed"}:
         raise CampaignValidationError("Esta campanha não pode mais ser editada após iniciar o envio.")
     values = {
@@ -274,10 +302,64 @@ def update_campaign_preview(
     return campaign
 
 
-def cancel_campaign(db: Session, *, campaign_id: int) -> PromotionCampaign:
-    campaign = db.query(PromotionCampaign).filter_by(id=campaign_id).with_for_update().one_or_none()
-    if campaign is None:
-        raise CampaignValidationError("Campanha não encontrada.")
+def update_campaign_audience(
+    db: Session, campaign_id: int, *, selected_contact_ids: list[int], expected_revision: int,
+) -> PromotionCampaign:
+    campaign = lock_campaign_revision(db, campaign_id, expected_revision)
+    if campaign.status not in {"draft", "generation_failed"} or campaign.confirmed_revision is not None:
+        raise CampaignValidationError("O público só pode ser editado enquanto a campanha é um rascunho.")
+
+    contacts = _validate_selected_contacts(db, selected_contact_ids)
+    chosen = {contact.email_normalized: contact for contact in contacts}
+    recipients = {recipient.email_normalized: recipient for recipient in campaign.recipients}
+    previous = {email for email, recipient in recipients.items() if recipient.status == "pending"}
+    for email, contact in chosen.items():
+        recipient = recipients.get(email)
+        if recipient is not None and (
+            recipient.contact_id != contact.id
+            or recipient.status not in {"pending", "cancelled"}
+            or recipient.attempts
+        ):
+            raise CampaignValidationError(
+                "Um endereço selecionado já pertence a outro registro desta campanha. Revise os contatos."
+            )
+
+    if previous == chosen.keys():
+        return campaign
+
+    for email in previous - chosen.keys():
+        recipient = recipients[email]
+        recipient.status = "cancelled"
+        recipient.error_code = "removed_from_audience"
+    for email in chosen.keys() - previous:
+        if email in recipients:
+            recipient = recipients[email]
+            recipient.status = "pending"
+            recipient.error_code = ""
+        else:
+            db.add(_snapshot_recipient(campaign, chosen[email]))
+
+    campaign.revision += 1
+    campaign.confirmed_at = None
+    _record_event(
+        db,
+        campaign=campaign,
+        event_key=f"campaign:{campaign.id}:revision:{campaign.revision}:audience",
+        event_type="audience_edited",
+        details={
+            "previous_revision": expected_revision,
+            "previous_contact_ids": sorted(recipients[email].contact_id for email in previous if recipients[email].contact_id is not None),
+            "contact_ids": sorted(contact.id for contact in contacts),
+        },
+    )
+    db.commit()
+    return campaign
+
+
+def cancel_campaign(
+    db: Session, *, campaign_id: int, expected_revision: int | None = None,
+) -> PromotionCampaign:
+    campaign = lock_campaign_revision(db, campaign_id, expected_revision)
     if campaign.status in {"sending", "sent", "partial"}:
         raise CampaignValidationError("O envio já começou; esta campanha não pode ser cancelada por completo.")
     if campaign.status != "cancelled":
@@ -303,20 +385,13 @@ def confirm_and_send_campaign(
     confirmation: str,
     send_enabled: bool,
     mailer: CampaignMailer,
+    expected_revision: int | None = None,
 ) -> PromotionCampaign:
     if not send_enabled:
         raise CampaignSendUnavailable(
             "Envio indisponível: configure separadamente o provedor SMTP e as credenciais de saída."
         )
-    campaign = (
-        db.query(PromotionCampaign)
-        .options(joinedload(PromotionCampaign.recipients).joinedload(PromotionRecipient.contact))
-        .filter_by(id=campaign_id)
-        .with_for_update()
-        .one_or_none()
-    )
-    if campaign is None:
-        raise CampaignValidationError("Campanha não encontrada.")
+    campaign = lock_campaign_revision(db, campaign_id, expected_revision)
     if campaign.status == "sent":
         return campaign
     if campaign.status == "cancelled":
@@ -338,7 +413,8 @@ def confirm_and_send_campaign(
         raise CampaignValidationError("Estado da campanha não permite confirmação.")
     if not campaign.subject or not campaign.body or not campaign.image_path:
         raise CampaignValidationError("A prévia precisa estar completa antes da confirmação.")
-    if not campaign.recipients:
+    recipients = [recipient for recipient in campaign.recipients if recipient.status != "cancelled"]
+    if not any(recipient.status == "pending" for recipient in recipients):
         raise CampaignValidationError("Selecione ao menos um contato autorizado.")
 
     if campaign.confirmed_revision != campaign.revision:
@@ -350,7 +426,7 @@ def confirm_and_send_campaign(
             event_key=f"campaign:{campaign.id}:confirmed:revision:{campaign.revision}",
             event_type="confirmed",
             details={
-                "recipient_count": len(campaign.recipients),
+                "recipient_count": len(recipients),
                 "revision": campaign.revision,
                 "description": campaign.description,
                 "subject": campaign.subject,
@@ -362,7 +438,7 @@ def confirm_and_send_campaign(
     campaign.status = "sending"
     db.commit()
 
-    for recipient in campaign.recipients:
+    for recipient in recipients:
         if recipient.status != "pending":
             continue
         contact = recipient.contact
@@ -411,7 +487,7 @@ def confirm_and_send_campaign(
         recipient.sent_at = datetime.now(timezone.utc).replace(tzinfo=None)
         db.commit()
 
-    if campaign.recipients and all(item.status == "sent" for item in campaign.recipients):
+    if recipients and all(item.status == "sent" for item in recipients):
         campaign.status = "sent"
     else:
         campaign.status = "partial"
@@ -421,8 +497,8 @@ def confirm_and_send_campaign(
         event_key=f"campaign:{campaign.id}:delivery:revision:{campaign.revision}",
         event_type="delivery_finished",
         details={
-            "sent": sum(item.status == "sent" for item in campaign.recipients),
-            "failed_or_review": sum(item.status in {"unknown", "suppressed"} for item in campaign.recipients),
+            "sent": sum(item.status == "sent" for item in recipients),
+            "failed_or_review": sum(item.status in {"unknown", "suppressed"} for item in recipients),
         },
     )
     db.commit()

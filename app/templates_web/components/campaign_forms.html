@@ -1,0 +1,24 @@
+{% macro credentials(form_token, revision) -%}
+<input type="hidden" name="form_token" value="{{ form_token }}">
+<input type="hidden" name="revision" value="{{ revision }}">
+{%- endmacro %}
+
+{% macro campaign_status(status) -%}
+{{ {"draft": "Em revisão", "generating": "Preparando", "generation_failed": "Conteúdo a completar", "sending": "Envio iniciado", "sent": "Enviada", "partial": "Resultado a conferir", "cancelled": "Cancelada"}.get(status, "Estado a conferir") }}
+{%- endmacro %}
+
+{% macro contact_choices(contacts, selected_contact_ids) -%}
+{% if contacts %}
+<fieldset class="campaign-choices">
+  <legend>Contatos com autorização registrada</legend>
+  {% for contact in contacts %}
+  <label class="campaign-contact">
+    <input type="checkbox" name="contact_ids" value="{{ contact.id }}"{% if contact.id in selected_contact_ids %} checked{% endif %}>
+    <span><strong>{{ contact.client.razao_social }}</strong>{% if contact.name %} · {{ contact.name }}{% endif %}<br>{{ contact.email }}</span>
+  </label>
+  {% endfor %}
+</fieldset>
+{% else %}
+<p class="muted">Nenhum contato autorizado para campanhas.</p>
+{% endif %}
+{%- endmacro %}

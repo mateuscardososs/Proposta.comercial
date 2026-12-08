@@ -254,7 +254,7 @@ def test_messages_queue_shows_structured_preview_and_confirms_email_task_route(d
         )
 
     assert page.status_code == 200
-    assert "Prévia para conferência" in page.text
+    assert "<summary>Conferir dados e rascunho</summary>" in page.text
     assert "Cliente/fornecedor" in page.text
     assert "Confirmar e criar tarefa" in page.text
     assert "Cotação de fornecedor" in page.text
