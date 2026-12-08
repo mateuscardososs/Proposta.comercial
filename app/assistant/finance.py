@@ -57,29 +57,58 @@ def _mentioned(value, text):
 
 
 def _tipo(text):
-    pagar = re.search(r"\b(pagar|paguei|pagamento|pagamos|paga|pago|despesa)\b", text)
+    explicit = set(re.findall(r"\b(?:a|para) (pagar|receber)\b", text))
+    if explicit:
+        return explicit.pop() if len(explicit) == 1 else None
+    pagar = re.search(
+        r"\b(pagar|paguei|pagamentos?|pagamos|pag[oa]s?|despesas?)\b", text
+    )
     receber = re.search(
-        r"\b(receber|recebi|recebimento|recebemos|recebida|recebido|receita)\b", text
+        r"\b(receber|recebi|recebimentos?|recebemos|recebid[oa]s?|receitas?|cliente\s+pagou)\b",
+        text,
     )
     if bool(pagar) != bool(receber):
         return "pagar" if pagar else "receber"
     return None
 
 
-def _ground_amount(value, text):
-    # Date components and record identifiers cannot supply a monetary amount.
-    clean = re.sub(
-        r"\b\d{1,4}[-/]\d{1,2}(?:[-/]\d{1,4})?\b|(?:#|\bid\s*|\bconta\s+)\d+", " ", text
+# Only currency, an explicit value field, or the sole outstanding amount can
+# identify a price. Identifiers, quantities and date components are not prices.
+_MONEY_NUMBER = r"(?:\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d+(?:[.,]\d{1,2})?)"
+
+
+def _ground_amount(text, *, answering_price=False):
+    magnitude = r"\d[\d.,]*\s*(?:mil|milhao|milhoes|bilhao|bilhoes)\b"
+    if re.search(
+        r"(?:r\$\s*|" + r"\b(?:valor|preco|custo)\b.{0,16})" + magnitude, text
+    ) or re.search(magnitude + r"\s+(?:de\s+)?reais\b", text):
+        raise FinanceClarification(
+            "Informe o valor completo em reais usando algarismos."
+        )
+    number = rf"({_MONEY_NUMBER})(?!\w|[.,/-]\d)"
+    amounts = re.findall(r"r\$\s*" + number, text)
+    amounts += re.findall(r"(?<![\w#.,/-])" + number + r"\s+(?:real|reais)\b", text)
+    amounts += re.findall(
+        r"\b(?:valor|preco|custo)(?:\s+(?:total|de|e|para))*\s*[:=]?\s*"
+        + number
+        + r"(?!\s+(?:caixas?|unidades?|itens|dias?)\b)",
+        text,
     )
-    pattern = r"(?<![\w.,/#-])(?:\d{1,3}(?:\.\d{3})+,\d{1,2}|\d+(?:[.,]\d{1,2})?)(?!\w|[.,/-]\d)"
-    try:
-        amount = decimal_from_str(str(value).removeprefix("R$").strip())
-        matches = {decimal_from_str(m.group()) for m in re.finditer(pattern, clean)}
-        if amount in matches and amount.is_finite() and amount > 0:
-            return format(amount, ".2f")
-    except (ArithmeticError, ValueError):
-        pass
-    raise FinanceClarification("Qual é o valor exato em reais?")
+    if answering_price and re.fullmatch(_MONEY_NUMBER, text):
+        amounts.append(text)
+    values = set()
+    for raw in amounts:
+        if re.fullmatch(r"\d{1,3}(?:\.\d{3})+", raw):
+            raw = raw.replace(".", "")
+        values.add(decimal_from_str(raw))
+    if len(values) > 1:
+        raise FinanceClarification("Informe um único valor em reais.")
+    if not values:
+        return None
+    value = values.pop()
+    if value <= 0:
+        raise FinanceClarification("Qual é o valor exato em reais?")
+    return format(value, ".2f")
 
 
 def _ids(text):
@@ -94,15 +123,6 @@ def _ids(text):
     if not raw_id or len(raw_id) > 10 or int(raw_id) > 2_147_483_647:
         raise FinanceClarification("Informe um número de conta válido.")
     return int(raw_id)
-
-
-def _stated_money(text):
-    number = r"([0-9]+(?:[.,][0-9]+)*)"
-    matches = re.findall(r"r\$\s*" + number, text)
-    matches.extend(re.findall(number + r"\s+reais\b", text))
-    if len(set(matches)) > 1:
-        raise FinanceClarification("Informe um único valor em reais.")
-    return matches[0] if matches else None
 
 
 def _query_filter(text, rules):
@@ -138,7 +158,7 @@ class FinanceAdapter:
         # Recover explicit names when the provider omits a filter. A cue with
         # an unknown name must never fall through to the currently open record.
         cue = re.search(
-            r"\b(?:cliente|fornecedor)\s+(?!selecionad|atual|da tela)([\w][\w .&-]*)",
+            r"\b(?:cliente|fornecedor)\s+(?!selecionad|atual|da tela|pagou\b)([\w][\w .&-]*)",
             text,
         )
         names = {name for (name,) in self.db.query(Client.razao_social)}
@@ -178,16 +198,17 @@ class FinanceAdapter:
             {
                 "hoje": r"\bhoje\b",
                 "amanha": r"\bamanha\b",
+                "ontem": r"\bontem\b",
                 "semana": r"\bsemana\b",
                 "mes": r"\bmes\b",
             },
         )
         if re.search(
-            r"\b(ontem|passad[oa]|proxim[oa]|depois de amanha|\d{1,4}[-/]\d{1,2})\b",
+            r"\b(passad[oa]|proxim[oa]|depois de amanha|\d{1,4}[-/]\d{1,2})\b",
             text,
         ):
             raise FinanceClarification(
-                "Posso consultar vencimentos de hoje, amanhã, desta semana ou deste mês. Qual período deseja?"
+                "Posso consultar ontem, hoje, amanhã, esta semana ou este mês. Qual período deseja?"
             )
         status = _query_filter(
             text,
@@ -197,9 +218,25 @@ class FinanceAdapter:
                 "pago": r"\b(pag[oa]s?|recebid[oa]s?|baixad[oa]s?|quitad[oa]s?)\b",
             },
         )
+        if not status and re.search(
+            r"\b(paguei|pagamos|pagou|recebi|recebemos|pagamentos?|recebimentos?)\b",
+            text,
+        ):
+            status = "pago"
+        if not status and re.search(
+            r"\b(?:a|para) (?:pagar|receber)\b|\b(?:devo|devemos|saldo devedor)\b", text
+        ):
+            status = "pendente"
+        paid_history = status == "pago"
+        effective_date = paid_history and not re.search(r"\bvenc\w*\b", text)
+        date_column = (
+            Lancamento.data_pagamento if effective_date else Lancamento.data_vencimento
+        )
         party = self._explicit_party(getattr(command, "contraparte", None), text)
         wanted = _ids(text)
-        records = self.db.query(Lancamento).filter(Lancamento.arquivado_em.is_(None))
+        records = self.db.query(Lancamento)
+        if not paid_history:
+            records = records.filter(Lancamento.arquivado_em.is_(None))
         if tipo:
             records = records.filter_by(tipo=tipo)
         if status == "atrasado":
@@ -208,20 +245,22 @@ class FinanceAdapter:
             )
         elif status in ("pago", "pendente"):
             records = records.filter_by(status=status)
-        if periodo in ("hoje", "amanha"):
-            day = self.today + timedelta(days=int(periodo == "amanha"))
-            records = records.filter_by(data_vencimento=day)
+        if periodo in ("ontem", "hoje", "amanha"):
+            day = self.today + timedelta(
+                days={"ontem": -1, "hoje": 0, "amanha": 1}[periodo]
+            )
+            records = records.filter(date_column == day)
         if periodo == "semana":
             start = self.today - timedelta(days=self.today.weekday())
             records = records.filter(
-                Lancamento.data_vencimento.between(start, start + timedelta(days=6))
+                date_column.between(start, start + timedelta(days=6))
             )
         if periodo == "mes":
             start = self.today.replace(day=1)
             next_month = (start + timedelta(days=32)).replace(day=1)
             records = records.filter(
-                Lancamento.data_vencimento >= start,
-                Lancamento.data_vencimento < next_month,
+                date_column >= start,
+                date_column < next_month,
             )
         if party:
             if not _mentioned(party, normalize_text(text)):
@@ -234,7 +273,7 @@ class FinanceAdapter:
             records = records.filter_by(id=wanted or context.lancamento_id)
         entries = [
             e
-            for e in records.order_by(Lancamento.data_vencimento, Lancamento.id)
+            for e in records.order_by(date_column, Lancamento.id)
             if not party or normalize_text(party) in normalize_text(_party(e))
         ]
         if not entries:
@@ -243,13 +282,21 @@ class FinanceAdapter:
         for kind in ("pagar", "receber"):
             subset = [e for e in entries if e.tipo == kind]
             if subset:
+                label = (
+                    ("Pago" if kind == "pagar" else "Recebido")
+                    if paid_history
+                    else f"A {kind}"
+                )
                 lines.append(
-                    f"A {kind}: {_money(sum(e.valor for e in subset))} ({len(subset)})."
+                    f"{label}: {_money(sum(e.valor for e in subset))} ({len(subset)})."
                 )
         for entry in entries[:12]:
+            date_info = f"vencimento {entry.data_vencimento:%d/%m/%Y}"
+            if paid_history and entry.data_pagamento:
+                date_info += f" • baixa {entry.data_pagamento:%d/%m/%Y}"
             lines.append(
                 f"#{entry.id} • {entry.descricao} • {_party(entry)} • {_money(entry.valor)} • "
-                f"{entry.data_vencimento:%d/%m/%Y} • {entry.status}"
+                f"{date_info} • {entry.status}"
             )
         if len(entries) > 12:
             lines.append(f"Exibindo 12 de {len(entries)} lançamentos.")
@@ -293,15 +340,29 @@ class FinanceAdapter:
                         "Repita a descrição e o cliente ou fornecedor do lançamento."
                     )
                 draft[field] = supplied
-        stated = _stated_money(text)
-        if stated or getattr(command, "valor", None):
-            draft["valor"] = _ground_amount(stated or command.valor, text)
+        only_price_missing = (
+            previous
+            and not previous.get("valor")
+            and all(
+                previous.get(field)
+                for field in ("tipo", "descricao", "contraparte", "data_vencimento")
+            )
+        )
+        amount = _ground_amount(text, answering_price=only_price_missing)
+        if amount:
+            draft["valor"] = amount
+        elif previous and (
+            getattr(command, "valor", None)
+            or re.search(r"\b(?:valor|preco)\b|r\$", text)
+        ):
+            draft.pop("valor", None)
         if getattr(command, "vencimento", None):
             draft["data_vencimento"] = self._date(command.vencimento, text)
         elif previous and re.search(
             r"\b(vencimento|vence|amanha|hoje|ontem|segunda|terca|quarta|quinta|sexta|sabado|domingo|\d{1,4}[-/]\d{1,2})\b",
             text,
         ):
+            draft.pop("data_vencimento", None)
             raise FinanceClarification("Qual é a nova data de vencimento?", draft)
         party = self._explicit_party(getattr(command, "contraparte", None), text)
         if party:
@@ -374,27 +435,59 @@ class FinanceAdapter:
         if wanted and wanted != explicit:
             if not (text.strip() == str(wanted) and previous):
                 raise FinanceClarification("Informe o número da conta usando # e o ID.")
-        wanted = wanted or explicit
-        party = self._explicit_party(
-            getattr(command, "contraparte", None), text
-        ) or previous.get("contraparte")
+        prior_id = previous.get("lancamento_id")
+        wanted = wanted or explicit or prior_id
+        same_selection = not prior_id or wanted == prior_id
+        party = self._explicit_party(getattr(command, "contraparte", None), text)
+        kind = _tipo(text)
+        if re.search(r"\bcliente pagou\b", text):
+            if kind == "pagar":
+                raise FinanceClarification(
+                    "O cliente pagou uma conta a receber. Confira o tipo e o ID."
+                )
+            kind = "receber"
+        elif re.search(r"\b(?:paguei|pagamos)\b", text):
+            if kind == "receber":
+                raise FinanceClarification(
+                    "Foi um pagamento de conta a pagar? Confira o tipo e o ID."
+                )
+            kind = "pagar"
+        amount = _ground_amount(text)
+        if getattr(command, "valor", None) and not amount:
+            raise FinanceClarification("Qual é o valor exato em reais?")
+        if same_selection:
+            party = party or previous.get("contraparte")
+            kind = kind or previous.get("tipo")
+            amount = amount or previous.get("valor")
         supplied = getattr(command, "data_pagamento", None)
-        day = self._date(supplied, text) if supplied else previous.get("data_pagamento")
-        kind = _tipo(text) or previous.get("tipo")
-        stated = _stated_money(text) or getattr(command, "valor", None)
-        amount = _ground_amount(stated, text) if stated else previous.get("valor")
+        if supplied:
+            day = self._date(supplied, text)
+        else:
+            # A correction that mentions a date must never inherit the old day.
+            days = re.findall(
+                r"\b(?:depois de amanha|hoje|amanha|ontem|\d{4}-\d{2}-\d{2}|\d{1,2}/\d{1,2}/\d{2,4})\b",
+                text,
+            )
+            if len(days) == 1:
+                day = self._date(days[0], text)
+            elif days or re.search(
+                r"\b(data|dia|semana|mes|segunda|terca|quarta|quinta|sexta|sabado|domingo)\b",
+                text,
+            ):
+                day = None
+            else:
+                day = previous.get("data_pagamento")
         selection = dict(
             action_type="settle_lancamento",
+            lancamento_id=wanted,
             contraparte=party,
             tipo=kind,
             data_pagamento=day,
             valor=amount,
         )
-        query = self.db.query(Lancamento)
+        query = self.db.query(Lancamento).populate_existing()
         if not (wanted or party):
-            wanted = previous.get("lancamento_id") or getattr(
-                context, "lancamento_id", None
-            )
+            wanted = getattr(context, "lancamento_id", None)
         if wanted:
             query = query.filter_by(id=wanted)
         elif not party and getattr(context, "client_id", None):

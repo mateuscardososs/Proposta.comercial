@@ -235,3 +235,39 @@ def test_assistant_confirmation_returns_downloadable_report_files_without_servic
     with Session(engine) as db:
         assert db.query(ServiceEvent).filter_by(service_call_id=call_id).count() == 1
         assert db.query(ServiceTechnicalReport).count() == 1
+
+
+def test_authenticated_report_preview_edit_checks_conversation_owner(service_report_app):
+    from types import SimpleNamespace
+
+    from fastapi import FastAPI
+    from app.routers.assistant import router
+
+    _, engine, call_id, _ = service_report_app
+    class Provider:
+        def interpret(self, messages, **kwargs):
+            return PrepareServiceReportCommand(service_call_id=call_id)
+
+    with Session(engine) as db:
+        preview = AssistantService(db, Provider(), actor_id=7).handle_message(
+            message=f"Prepare o relatório técnico do chamado #{call_id}", request_id="report-owner"
+        )
+    api = FastAPI()
+    api.include_router(router)
+    api.dependency_overrides[get_db] = app.dependency_overrides[get_db]
+
+    @api.middleware("http")
+    async def authenticated_actor(request, call_next):
+        request.state.user = SimpleNamespace(id=int(request.headers["x-test-actor"]))
+        return await call_next(request)
+
+    url = f"/api/assistant/actions/{preview.action_id}/report-preview"
+    fields = preview.report_fields | {"equipment": "Balança revisada pelo responsável"}
+    body = {"confirmation_token": preview.confirmation_token, "fields": fields}
+    with TestClient(api) as client:
+        denied = client.post(url, json=body, headers={"x-test-actor": "8"})
+        assert denied.status_code == 409
+        accepted = client.post(url, json=body, headers={"x-test-actor": "7"})
+        assert accepted.status_code == 200
+        assert accepted.json()["report_fields"] == fields
+        assert accepted.json()["confirmation_token"] != preview.confirmation_token

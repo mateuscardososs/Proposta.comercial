@@ -405,7 +405,7 @@ def financial_subject(message: str) -> bool:
     return bool(re.search(
         r"\b(?:financeir\w*|lancamentos?|contas? (?:a |para )?(?:pagar|receber|pagas?|recebidas?|"
         r"pendentes?|atrasadas?|em aberto|que vencem|vencendo)|contas? (?:vencem|vence)|(?:esta|essa) conta|conta\s+#?\d+|"
-        r"(?:tenho|temos) a (?:pagar|receber)|pagamentos?|recebimentos?|cobrancas?|dar baixa|de baixa|baixar|baixe|paguei|recebi|boletos?)\b",
+        r"(?:tenho|temos|tem) (?:a|para) (?:pagar|receber)|saldo(?:s)?|cliente pagou|pagamentos?|recebimentos?|cobrancas?|dar baixa|de baixa|baixar|baixe|paguei|recebi|boletos?)\b",
         normalize_text(message),
     ))
 
@@ -423,6 +423,13 @@ def financial_intent_allows(tool: str, message: str, *, pending: bool) -> bool:
     text = normalize_text(message)
     if explicit_task(message) or re.search(r"\b(?:e[- ]?mail|mensagem recebida)\b", text):
         return False
+    if tool != "consultar_financeiro" and (
+        "?" in text or re.search(
+            r"\b(?:nao|nunca|jamais|sem (?:criar|registrar|baixar|dar baixa|corrigir)|se|sera que|quem|quais?|quanto\w*|quando|como|"
+            r"saber|verificar|verifique|consult\w*|confira|mostre|liste)\b", text
+        )
+    ):
+        return False
     if tool == "corrigir_lancamento":
         return pending and not re.search(r"\b(?:confirme?|salve|cancel[ae]|exclua|apague)\b", text) and bool(
             re.search(
@@ -437,11 +444,9 @@ def financial_intent_allows(tool: str, message: str, *, pending: bool) -> bool:
     if tool == "consultar_financeiro":
         return bool(re.search(r"\b(?:quais?|quanto|quantas?|o que|tem|tenho|ver|veja|exiba|consult\w*|mostr\w*|list\w*|resum\w*|venc\w*)\b", text))
     if tool == "registrar_recebimento_pagamento":
-        if re.search(r"\bnao\s+(?:paguei|recebi|foi pag[oa]|foi recebid[oa]|baix[ae]|registr[ae])\b", text):
-            return False
-        return bool(re.search(r"\b(?:baix[ae]|baixar|paguei|recebi|(?:registr\w*|marque|marcar|anot\w*|confir\w*|lanc\w*)\b.{0,80}\b(?:recebimento|pagamento|pag[oa]|recebid[oa]))\b", text))
+        return bool(re.search(r"\b(?:baix[ae]|baixar|paguei|recebi|cliente pagou|(?:registr\w*|marque|marcar|anot\w*|confir\w*|lanc\w*)\b.{0,80}\b(?:recebimento|pagamento|pag[oa]|recebid[oa]))\b", text))
     if tool == "preparar_lancamento":
-        return bool(re.search(r"\b(?:prepar\w*|crie|cria[r]?|cadastr\w*|registr\w*|lanc\w*|anot\w*|adicion\w*|inclua|incluir)\b", text))
+        return bool(re.search(r"\b(?:prepar\w*|crie|cria[r]?|cadastr\w*|registr\w*|lance|lancar|anot\w*|adicion\w*|inclua|incluir)\b", text))
     return False
 
 

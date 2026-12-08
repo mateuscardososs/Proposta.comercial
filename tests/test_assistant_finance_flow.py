@@ -513,3 +513,240 @@ def test_explicit_collection_reminder_remains_a_task(db):
         is not None
     )
     assert db.query(Lancamento).count() == 0
+
+
+def ledger_entry(db, tipo="pagar", valor=100, due=None, paid=None):
+    customer = None
+    if tipo == "receber":
+        customer = db.query(Client).filter_by(razao_social="Empresa Beta").first()
+        if customer is None:
+            customer = Client(razao_social="Empresa Beta")
+            db.add(customer)
+    entry = Lancamento(
+        tipo=tipo,
+        client=customer,
+        fornecedor="Oficina Alfa" if not customer else None,
+        descricao="Frete",
+        valor=valor,
+        data_vencimento=due or NOW.date(),
+        status="pago" if paid else "pendente",
+        data_pagamento=paid,
+    )
+    db.add(entry)
+    db.commit()
+    return entry
+
+
+def test_settlement_correction_cannot_move_to_another_identical_account(db):
+    original, other = ledger_entry(db), ledger_entry(db)
+    settle = {"tool": "registrar_recebimento_pagamento", "data_pagamento": "hoje"}
+    service = new_service(
+        db, settle, settle, {"tool": "corrigir_lancamento", "data_pagamento": "ontem"}
+    )
+    text = f"Paguei a conta #{original.id} hoje"
+    preview = service.handle_message(message=text, request_id="one")
+    external = service.handle_message(message=text, request_id="external")
+    service.confirm_action(external.action_id, external.confirmation_token)
+    correction = service.handle_message(
+        message="Corrija a data para ontem",
+        conversation_id=preview.conversation_id,
+        request_id="correct",
+    )
+    assert correction.kind == "clarification" and not correction.confirmation_token
+    assert db.get(Lancamento, other.id).status == "pendente"
+
+
+def test_settlement_date_correction_cannot_reuse_the_old_date_if_tool_omits_it(db):
+    entry = ledger_entry(db)
+    service = new_service(
+        db,
+        {"tool": "registrar_recebimento_pagamento", "data_pagamento": "hoje"},
+        {"tool": "corrigir_lancamento"},
+    )
+    first = service.handle_message(
+        message=f"Paguei a conta #{entry.id} hoje", request_id="first"
+    )
+    correction = service.handle_message(
+        message="Corrija a data para ontem",
+        conversation_id=first.conversation_id,
+        request_id="date",
+    )
+    if correction.kind == "confirmation":
+        service.confirm_action(correction.action_id, correction.confirmation_token)
+        assert db.get(Lancamento, entry.id).data_pagamento == NOW.date() - timedelta(
+            days=1
+        )
+    else:
+        assert correction.kind == "clarification" and not correction.confirmation_token
+
+
+@pytest.mark.parametrize("tool", ["responder_conversa", "fora_do_escopo"])
+@pytest.mark.parametrize(
+    ("question", "claim"),
+    [
+        ("Quanto tenho a receber hoje?", "Você tem R$ 12.000 a receber hoje."),
+        ("Olá", "A conta #18 já está paga."),
+        ("Olá", "Você tem R$ 45 mil disponíveis."),
+        ("Olá", "Você não tem contas pendentes."),
+        ("Olá", "Baixa registrada no lançamento #34."),
+    ],
+)
+def test_free_text_never_supplies_account_facts(db, tool, question, claim):
+    service = new_service(db, {"tool": tool, "message": claim})
+    reply = service.handle_message(message=question, request_id="free-text")
+    assert claim not in reply.message
+    assert not reply.confirmation_token and db.query(AssistantAction).count() == 0
+
+
+@pytest.mark.parametrize(
+    ("tipo", "history"),
+    [("pagar", "Quanto paguei hoje?"), ("receber", "Quanto recebi hoje?")],
+)
+def test_debt_uses_due_date_and_history_uses_effective_date(db, tipo, history):
+    today = NOW.date()
+    due = ledger_entry(db, tipo, 50)
+    earlier = ledger_entry(db, tipo, 100, paid=today - timedelta(days=1))
+    historical = ledger_entry(db, tipo, 250, due=today - timedelta(days=2), paid=today)
+    service = new_service(
+        db, {"tool": "consultar_financeiro"}, {"tool": "consultar_financeiro"}
+    )
+    balance = service.handle_message(
+        message=f"Quanto tenho a {tipo} hoje?", request_id="debt"
+    )
+    assert "R$ 50,00" in balance.message and f"#{due.id} •" in balance.message
+    assert (
+        f"#{earlier.id} •" not in balance.message
+        and f"#{historical.id} •" not in balance.message
+    )
+    result = service.handle_message(message=history, request_id="history")
+    assert "R$ 250,00" in result.message and f"#{historical.id} •" in result.message
+    assert (
+        f"#{due.id} •" not in result.message
+        and f"#{earlier.id} •" not in result.message
+    )
+
+
+@pytest.mark.parametrize(
+    ("source", "value"),
+    [
+        ("de 3 caixas", "3"),
+        ("do pedido 42", "42"),
+        ("do dia 5", "5"),
+        ("de R$ 3 mil", "3"),
+    ],
+)
+def test_order_ids_quantities_and_calendar_days_are_not_prices(db, source, value):
+    service = new_service(db, PAYABLE | {"valor": value})
+    reply = service.handle_message(
+        message=f"Crie uma conta a pagar pelo frete {source} para Oficina Alfa, vence amanhã",
+        request_id="quantity",
+    )
+    assert reply.kind == "clarification" and not reply.confirmation_token
+
+
+def test_number_alone_can_answer_a_specific_price_question(db):
+    service = new_service(
+        db, PAYABLE | {"valor": None}, {"tool": "corrigir_lancamento", "valor": "99"}
+    )
+    first = service.handle_message(
+        message=MESSAGE.replace("de R$ 180,50 ", ""), request_id="missing-price"
+    )
+    assert first.kind == "clarification" and "valor" in first.message
+    changed = service.handle_message(
+        message="99", conversation_id=first.conversation_id, request_id="price"
+    )
+    assert changed.kind == "confirmation" and "R$ 99,00" in changed.message
+
+
+@pytest.mark.parametrize(
+    ("text", "command"),
+    [
+        (
+            "Não crie uma conta a pagar de R$ 180,50 para Oficina Alfa pelo frete, vence amanhã",
+            PAYABLE,
+        ),
+        (
+            "Não dê baixa na conta #{id} hoje",
+            {"tool": "registrar_recebimento_pagamento", "data_pagamento": "hoje"},
+        ),
+        (
+            "Paguei a conta #{id} hoje?",
+            {"tool": "registrar_recebimento_pagamento", "data_pagamento": "hoje"},
+        ),
+        (
+            "Quero saber se paguei a conta #{id} hoje",
+            {"tool": "registrar_recebimento_pagamento", "data_pagamento": "hoje"},
+        ),
+    ],
+)
+def test_negative_or_informational_message_cannot_issue_financial_credential(
+    db, text, command
+):
+    entry = ledger_entry(db)
+    service = new_service(db, command)
+    reply = service.handle_message(message=text.format(id=entry.id), request_id="veto")
+    assert not reply.confirmation_token and db.query(AssistantAction).count() == 0
+
+
+@pytest.mark.parametrize("message", ["Não corrija para R$ 200", "O valor é R$ 200?"])
+def test_negative_or_interrogative_correction_is_not_executable(db, message):
+    service = new_service(db, PAYABLE, {"tool": "corrigir_lancamento", "valor": "200"})
+    first = service.handle_message(message=MESSAGE, request_id="first")
+    reply = service.handle_message(
+        message=message, request_id="veto", conversation_id=first.conversation_id
+    )
+    assert not reply.confirmation_token and db.query(AssistantAction).count() == 1
+
+
+@pytest.mark.parametrize(
+    ("who", "tipo", "valid"),
+    [
+        ("O cliente pagou", "receber", True),
+        ("O cliente pagou", "pagar", False),
+        ("Eu paguei", "pagar", True),
+        ("Eu paguei", "receber", False),
+    ],
+)
+def test_actor_of_payment_selects_correct_financial_direction(db, who, tipo, valid):
+    entry = ledger_entry(db, tipo, 500)
+    service = new_service(
+        db,
+        {
+            "tool": "registrar_recebimento_pagamento",
+            "data_pagamento": "hoje",
+            "lancamento_id": entry.id,
+            "valor": "500",
+        },
+    )
+    reply = service.handle_message(
+        message=f"{who} o lançamento #{entry.id} de 500 reais hoje", request_id="payer"
+    )
+    if valid:
+        assert reply.kind == "confirmation"
+        result = service.confirm_action(reply.action_id, reply.confirmation_token)
+        assert (
+            result.lancamento_id == entry.id
+            and db.get(Lancamento, entry.id).status == "pago"
+        )
+    else:
+        assert (
+            not reply.confirmation_token
+            and db.get(Lancamento, entry.id).status == "pendente"
+        )
+
+
+def test_receivable_history_includes_archived_payments_and_respects_account_type(db):
+    today = NOW.date()
+    receivable = ledger_entry(db, "receber", 120, paid=today)
+    receivable.arquivado_em = today
+    db.commit()
+    payable = ledger_entry(db, "pagar", 200, paid=today)
+    service = new_service(db, {"tool": "consultar_financeiro"})
+    reply = service.handle_message(
+        message="Quais contas a receber foram pagas hoje?", request_id="archived"
+    )
+    assert (
+        f"#{receivable.id} •" in reply.message
+        and "Recebido: R$ 120,00" in reply.message
+    )
+    assert f"#{payable.id} •" not in reply.message

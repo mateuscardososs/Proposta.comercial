@@ -336,20 +336,23 @@
 
   document.getElementById("proposalForm").addEventListener("input", recompute);
 
+  const historyShortcut = document.getElementById("btnLoadLast");
   document.getElementById("client_id").addEventListener("change", (ev) => {
     const clientId = ev.target.value;
+    const target = new URL(historyShortcut.href);
+    if (clientId) target.searchParams.set("client_id", clientId);
+    else target.searchParams.delete("client_id");
+    historyShortcut.href = target.href;
     fetchRecentProposals(clientId);
     autofillClientContext(clientId);
     loadLastWordProposal(clientId);
   });
 
-  document.getElementById("btnLoadLast").addEventListener("click", () => {
-    const clientId = document.getElementById("client_id").value;
-    if (!clientId) {
+  historyShortcut.addEventListener("click", (event) => {
+    if (!document.getElementById("client_id").value) {
+      event.preventDefault();
       alert("Selecione um cliente antes de carregar a ultima proposta.");
-      return;
     }
-    window.location.href = `/web/proposals/new?client_id=${encodeURIComponent(clientId)}&load_last=1`;
   });
 
   document.getElementById("objeto_tipo").addEventListener("change", syncObjetoField);

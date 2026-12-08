@@ -431,10 +431,11 @@ def assistant_cancel(
 def assistant_edit_report_preview(
     action_id: int,
     payload: AssistantReportPreviewEditRequest,
+    request: Request,
     db: Session = Depends(get_db),
 ) -> AssistantReply:
     try:
-        return _service(db).edit_service_report_preview(
+        return _service(db, actor_id=_actor_id(request)).edit_service_report_preview(
             action_id,
             payload.confirmation_token,
             payload.fields,

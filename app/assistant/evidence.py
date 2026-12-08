@@ -166,6 +166,20 @@ def validate_execution_claims(
     if _positive_claim(normalized, unsupported_action_patterns):
         raise ValueError("A resposta alegou uma operacao sem evidencia da ferramenta correspondente.")
 
+    # Account balances and financial state are rendered by FinanceAdapter from
+    # this request's records. Other tool results cannot substantiate them.
+    financial_facts = (
+        r"\b(?:saldos?|a pagar|a receber|baixei|quitei|recebi|paguei)\b|"
+        r"\b(?:tem|possui|ha|deve|falta|disponivel|total)\b.{0,24}r\$\s*\d|"
+        r"\b(?:contas?|lancamentos?|pagamentos?|recebimentos?|boletos?|baixas?)\b.{0,80}"
+        r"(?:#\s*\d|r\$|\b(?:pendentes?|em aberto|vencid[oa]s?|atrasad[oa]s?|pag[oa]s?|"
+        r"quitad[oa]s?|recebid[oa]s?|baixad[oa]s?|registrad[oa]s?|vence\w*)\b)|"
+        r"\b(?:nenhum[ao]?|zero|tem|possui|existem?|ha|faltam?|restam?)\b.{0,40}"
+        r"\b(?:contas?|lancamentos?|pagamentos?|recebimentos?|boletos?)\b"
+    )
+    if re.search(financial_facts, normalized, re.DOTALL):
+        raise ValueError("Dados financeiros exigem uma consulta aos lançamentos desta solicitação.")
+
 
 def validate_conversation_claims(
     message: str,

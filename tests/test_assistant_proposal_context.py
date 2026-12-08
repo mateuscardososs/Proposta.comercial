@@ -138,3 +138,21 @@ def test_service_proposal_rejects_multiple_or_unrelated_identifiers(db, records)
     assert url is None and "mencionados" in message
     _, url = prepare_service_proposal(db, command, f"Revise a proposta #{records.call.id}.", None)
     assert url is None
+
+
+def test_rendered_service_form_retains_source_in_post_and_history_shortcut(db, records):
+    from lxml import html
+
+    with TestClient(app) as browser:
+        response = browser.get(f"/web/proposals/new?service_call_id={records.call.id}")
+        page = html.fromstring(response.content)
+        form = page.forms[[element.get("id") for element in page.forms].index("proposalForm")]
+        values = dict(form.form_values())
+        assert values.get("service_call_id") == str(records.call.id)
+        mismatch = browser.post(form.action, data=values | {"client_id": str(records.second.id)}, follow_redirects=False)
+        assert mismatch.status_code == 303 and "chamado" in mismatch.headers["location"].lower()
+        shortcut = page.get_element_by_id("btnLoadLast").get("href")
+        last = browser.get(shortcut)
+        assert last.context["service_source"].id == records.call.id
+        assert last.context["form_data"]["objeto_texto"] == records.call.summary
+        assert db.query(Proposal).count() == 1

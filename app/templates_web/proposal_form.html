@@ -43,7 +43,8 @@
       <p class="card-subtitle">Reaproveite historico do cliente para reduzir digitacao manual.</p>
     </div>
     <div class="actions">
-      <button type="button" class="btn btn-secondary" id="btnLoadLast">Carregar ultima proposta do cliente</button>
+      <a class="btn btn-secondary" id="btnLoadLast"
+         href="/web/proposals/new?load_last=1{% if form_data.client_id %}&amp;client_id={{ form_data.client_id }}{% endif %}{% if service_source %}&amp;service_call_id={{ service_source.id }}{% endif %}">Carregar ultima proposta do cliente</a>
       <a href="/web/proposals" class="btn btn-ghost">Abrir historico completo</a>
     </div>
   </div>
@@ -86,6 +87,9 @@
 
 <form method="post" action="/web/proposals/new" id="proposalForm" autocomplete="off">
   <input type="hidden" name="mode" value="{{ create_mode or 'new' }}">
+  {% if service_source %}
+  <input type="hidden" name="service_call_id" value="{{ service_source.id }}">
+  {% endif %}
   {% if base_proposal_id %}
   <input type="hidden" name="base_proposal_id" value="{{ base_proposal_id }}">
   {% endif %}

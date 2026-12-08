@@ -600,6 +600,25 @@ class AssistantService:
                     command,
                     current_date,
                 )
+            elif (
+                isinstance(command, (UnsupportedCommand, ConversationCommand))
+                and intent_routing.financial_intent_allows("consultar_financeiro", clean_message, pending=False)
+                and not intent_routing.restricted_operation(clean_message)
+            ):
+                executed_tools.append("consultar_financeiro")
+                reply = self._financial_reply(
+                    conversation.id, clean_request_id, clean_message, FinanceQueryCommand(), context
+                )
+            elif (
+                isinstance(command, ConversationCommand)
+                and operational_request
+                and intent_routing.financial_subject(clean_message)
+                and not self._request_targets_email_read(clean_message)
+            ):
+                reply = AssistantReply(
+                    conversation_id=conversation.id, kind="clarification",
+                    message="Qual conta ou período deseja consultar, ou qual lançamento deseja preparar?",
+                )
             elif isinstance(command, UnsupportedCommand):
                 reply = AssistantReply(
                     conversation_id=conversation.id,
@@ -805,6 +824,8 @@ class AssistantService:
             and not clarification_rewrite
         ):
             raise ProviderResponseError("O provedor solicitou uma ferramenta nao permitida nesta rodada.")
+        if isinstance(command, UnsupportedCommand):
+            return UnsupportedCommand(message="Não consegui atender a esse pedido com as ferramentas disponíveis.")
         return command
 
     @staticmethod
@@ -1219,6 +1240,7 @@ class AssistantService:
         action = self.db.get(AssistantAction, action_id)
         if action is None or action.action_type != "generate_service_report":
             raise ValueError("Prévia de relatório técnico não encontrada.")
+        self._verify_conversation_actor(action.conversation_id)
         self._validate_confirmation_token(action, confirmation_token)
         if action.status != "pending":
             raise ValueError("A prévia não está mais pendente de confirmação.")
